@@ -20,6 +20,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 
+	"github.com/ideahelix/issuer/cli"
 	"github.com/ideahelix/issuer/internal/auth"
 	"github.com/ideahelix/issuer/internal/store"
 )
@@ -29,6 +30,17 @@ var templatesFS embed.FS
 
 //go:embed static/*
 var staticFS embed.FS
+
+// assetVersion changes whenever the embedded scripts or styles do; pages
+// append it to their URLs so a deploy is never served a stale app.js.
+var assetVersion = func() string {
+	h := fnv.New32a()
+	for _, n := range []string{"static/app.js", "static/style.css"} {
+		b, _ := staticFS.ReadFile(n)
+		h.Write(b)
+	}
+	return strconv.FormatUint(uint64(h.Sum32()), 36)
+}()
 
 func staticHandler() http.HandlerFunc {
 	sub, _ := fs.Sub(staticFS, "static")
@@ -122,6 +134,8 @@ func activityText(a store.Activity) string {
 		return "removed the Claude Code delegation"
 	case "link":
 		return "linked " + a.New
+	case "order":
+		return "reordered the backlog (" + a.New + ")"
 	case "blocked_by":
 		if a.New == "" {
 			return "removed the blocker " + a.Old
@@ -201,6 +215,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, page string, dat
 	}
 	data["BaseURL"] = s.cfg.BaseURL
 	data["Path"] = r.URL.Path
+	data["AssetV"] = assetVersion
 	t, ok := pages[page]
 	if !ok {
 		http.Error(w, "no template "+page, 500)
@@ -240,6 +255,22 @@ func (s *Server) uiRoutes(r chi.Router) {
 	r.Get("/access", s.uiAccess)
 	r.Post("/access/tokens", s.uiCreateToken)
 	r.Post("/access/revoke", s.uiRevokeToken)
+	r.Get("/skill", func(w http.ResponseWriter, r *http.Request) {
+		body := string(bytes.ReplaceAll(cli.Skill, []byte(defaultCLIURL), []byte(s.cfg.BaseURL)))
+		// Drop the front matter; show the description above the body instead.
+		desc := ""
+		if strings.HasPrefix(body, "---\n") {
+			if end := strings.Index(body[4:], "\n---\n"); end >= 0 {
+				for _, l := range strings.Split(body[4:4+end], "\n") {
+					if v, ok := strings.CutPrefix(l, "description: "); ok {
+						desc = v
+					}
+				}
+				body = body[4+end+5:]
+			}
+		}
+		s.render(w, r, "skill.html", map[string]any{"Title": "Claude Code skill", "Body": body, "Desc": desc})
+	})
 	r.Get("/install", func(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, "install.html", map[string]any{"Title": "Connect Claude Code"})
 	})
@@ -277,7 +308,7 @@ func (s *Server) uiList(fixed string) http.HandlerFunc {
 			view = chi.URLParam(r, "view")
 		}
 		q := r.URL.Query()
-		f := store.Filter{Label: q.Get("label"), Assignee: q.Get("assignee")}
+		f := store.Filter{Label: q.Get("label"), Assignee: q.Get("assignee"), Agent: q.Get("agent")}
 		if f.Assignee == "me" {
 			f.Assignee = p.Email
 		}
@@ -410,7 +441,16 @@ func (s *Server) uiProjects(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, 500, "Could not list projects", err.Error())
 		return
 	}
-	s.render(w, r, "projects.html", map[string]any{"Title": "Projects", "All": all})
+	agents, err := s.st.ListAgents(r.Context(), "")
+	if err != nil {
+		s.renderError(w, r, 500, "Could not list agents", err.Error())
+		return
+	}
+	byProject := map[string][]store.Agent{}
+	for _, g := range agents {
+		byProject[g.Project] = append(byProject[g.Project], g)
+	}
+	s.render(w, r, "projects.html", map[string]any{"Title": "Projects", "All": all, "Agents": byProject})
 }
 
 func splitRepos(s string) []string {

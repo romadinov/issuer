@@ -23,6 +23,10 @@ Working an issue:
 3. While working, add_comment for decisions and findings a later reader needs; add_link for the branch, commits and pull request.
 4. finish_issue when the work is done and verified: give a summary of what changed and how it was checked. Use status in_review when a person still has to review or merge, done when nothing is left. If you stop without finishing, release_issue with a comment saying where you got to.
 
+Agents and backlog sync:
+- An agent is the standing identity of the session that looks after a repository. register_agent once per repository (it is idempotent), then sync_backlog to push your own backlog (BACKLOG.md, TODO lists, notes) with a stable ref per item; repeating the sync updates instead of duplicating. Report missing items to the user before closing them.
+- Priority and order belong to Issuer after the first sync: people drag issues in the Backlog view; prioritize_backlog reorders (propose the order with reasons first unless the user asked you to just do it).
+
 Filing issues:
 - Search first (list_issues with query) so you do not file a duplicate.
 - A good issue says what is wrong or wanted, where (files, URLs, commands), and what done looks like. Write it so a session with no other context could do it.
@@ -99,6 +103,7 @@ type listIn struct {
 	Label     string `json:"label,omitempty"`
 	Query     string `json:"query,omitempty" jsonschema:"words to search titles and descriptions for; also finds done issues"`
 	Parent    string `json:"parent,omitempty" jsonschema:"only sub-issues of this issue id"`
+	Agent     string `json:"agent,omitempty" jsonschema:"only issues addressed to this registered agent"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"max results, default 50"`
 }
 
@@ -118,6 +123,7 @@ type createIn struct {
 	Labels      []string `json:"labels,omitempty"`
 	Parent      string   `json:"parent,omitempty" jsonschema:"issue id this is a sub-issue of"`
 	BlockedBy   []string `json:"blocked_by,omitempty" jsonschema:"issue ids that must be finished first"`
+	Agent       string   `json:"agent,omitempty" jsonschema:"registered agent the issue is addressed to"`
 }
 
 type updateIn struct {
@@ -134,6 +140,28 @@ type updateIn struct {
 	Parent      *string   `json:"parent,omitempty" jsonschema:"issue id, or empty to detach"`
 	BlockedBy   []string  `json:"add_blocked_by,omitempty" jsonschema:"issue ids that must be finished first"`
 	Unblock     []string  `json:"remove_blocked_by,omitempty"`
+	Agent       *string   `json:"agent,omitempty" jsonschema:"registered agent the issue is addressed to; empty clears it"`
+}
+
+type registerIn struct {
+	Name        string `json:"name" jsonschema:"your agent name: lowercase, e.g. the repository or the role (mesangebleue, knowmgr)"`
+	Repo        string `json:"repo,omitempty" jsonschema:"your repository's remote URL (git remote get-url origin); linked to the project"`
+	Project     string `json:"project,omitempty" jsonschema:"project key to join; empty: the project covering repo"`
+	ProjectName string `json:"project_name,omitempty" jsonschema:"with project: creates that project if it does not exist"`
+	Description string `json:"description,omitempty" jsonschema:"one line: what this agent looks after"`
+}
+
+type syncIn struct {
+	Project      string           `json:"project" jsonschema:"project key"`
+	Agent        string           `json:"agent,omitempty" jsonschema:"your registered agent name; issues are addressed to it"`
+	Items        []store.SyncItem `json:"items" jsonschema:"your whole backlog, highest priority first. ref: a stable id from your source (never the title if it can change); status: triage, backlog, todo, done, canceled...; priority 1 urgent .. 4 low"`
+	Missing      string           `json:"missing,omitempty" jsonschema:"synced open issues whose ref is gone from items: keep (default, listed back to you), done, or canceled"`
+	TakePriority bool             `json:"take_priority,omitempty" jsonschema:"overwrite priority on existing issues from items; default false because people reprioritise in Issuer"`
+}
+
+type orderIn struct {
+	Order      []string       `json:"order" jsonschema:"issue ids, highest priority first; placed together where the highest of them was, others keep their order"`
+	Priorities map[string]int `json:"priorities,omitempty" jsonschema:"optional issue id -> priority (1 urgent, 2 high, 3 medium, 4 low, 0 none)"`
 }
 
 type commentIn struct {
@@ -201,6 +229,12 @@ func issueLine(i store.Issue) string {
 	}
 	if len(i.Labels) > 0 {
 		m = append(m, "#"+strings.Join(i.Labels, " #"))
+	}
+	if i.Agent != "" {
+		m = append(m, "agent "+i.Agent)
+	}
+	if i.ExternalRef != "" {
+		m = append(m, "ref "+i.ExternalRef)
 	}
 	if len(m) > 0 {
 		b.WriteString("  (" + strings.Join(m, "; ") + ")")
@@ -360,7 +394,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 		Description: "List or search issues, in backlog order (in progress first, then todo, backlog, triage). One line per issue; use get_issue to read one."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in listIn) (*mcp.CallToolResult, any, error) {
 			f := store.Filter{Project: in.Project, Assignee: meOr(ctx, in.Assignee), Delegate: in.Delegated,
-				Label: in.Label, Query: in.Query, Parent: in.Parent, Limit: in.Limit}
+				Label: in.Label, Query: in.Query, Parent: in.Parent, Limit: in.Limit, Agent: in.Agent}
 			if f.Limit <= 0 {
 				f.Limit = 50
 			}
@@ -410,7 +444,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 			}
 			i, err := s.st.CreateIssue(ctx, store.NewIssue{Project: in.Project, Title: in.Title, Description: in.Description,
 				Status: in.Status, Priority: in.Priority, Assignee: meOr(ctx, in.Assignee), Delegate: in.Delegate,
-				Estimate: in.Estimate, Labels: in.Labels, Parent: in.Parent, BlockedBy: in.BlockedBy}, a)
+				Estimate: in.Estimate, Labels: in.Labels, Parent: in.Parent, BlockedBy: in.BlockedBy, Agent: in.Agent}, a)
 			if err != nil {
 				return toolErr(err)
 			}
@@ -430,7 +464,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 			}
 			if _, err := s.st.UpdateIssue(ctx, in.ID, store.Patch{Title: in.Title, Description: in.Description, Status: in.Status,
 				Priority: in.Priority, Assignee: in.Assignee, Delegate: in.Delegate, Estimate: in.Estimate, Labels: in.Labels,
-				AddLabels: in.AddLabels, Parent: in.Parent}, a); err != nil {
+				AddLabels: in.AddLabels, Parent: in.Parent, Agent: in.Agent}, a); err != nil {
 				return toolErr(err)
 			}
 			for _, b := range in.BlockedBy {
@@ -571,5 +605,111 @@ func (s *Server) addTools(srv *mcp.Server) {
 				return toolErr(err)
 			}
 			return text(i.Key + " released; now " + i.Status + "."), nil, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "register_agent", Annotations: rw,
+		Description: "Register yourself as a named agent of a project (safe to repeat; it updates). Links your repository to the project, and creates the project when you pass project and project_name and it does not exist. Do this once per repository before sync_backlog."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in registerIn) (*mcp.CallToolResult, any, error) {
+			a, err := writer(ctx)
+			if err != nil {
+				return toolErr(err)
+			}
+			g, created, err := s.st.Register(ctx, store.Registration{Name: in.Name, Project: in.Project, ProjectName: in.ProjectName,
+				Repo: in.Repo, Description: in.Description}, a)
+			if err != nil {
+				return toolErr(err)
+			}
+			verb := "Updated"
+			if created {
+				verb = "Registered"
+			}
+			return text(fmt.Sprintf("%s agent %s in project %s (%d open issues addressed to it). %s/p/%s", verb, g.Name, g.Project, g.Open, s.cfg.BaseURL, g.Project)), nil, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_agents", Annotations: ro,
+		Description: "List registered agents: name, project, repository, open issues addressed to each, last sync."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+			Project string `json:"project,omitempty" jsonschema:"project key; empty lists all"`
+		}) (*mcp.CallToolResult, any, error) {
+			as, err := s.st.ListAgents(ctx, in.Project)
+			if err != nil {
+				return toolErr(err)
+			}
+			if len(as) == 0 {
+				return text("No agents registered yet. register_agent adds one."), nil, nil
+			}
+			var b strings.Builder
+			for _, g := range as {
+				last := "never synced"
+				if g.LastSyncAt != nil {
+					last = "synced " + g.LastSyncAt.UTC().Format("2006-01-02 15:04 UTC")
+				}
+				fmt.Fprintf(&b, "%s  %s  %s  (%d open; %s) %s\n", g.Name, g.Project, g.Repo, g.Open, last, g.Description)
+			}
+			return text(b.String()), nil, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "sync_backlog", Annotations: rw,
+		Description: "Push your own backlog (BACKLOG.md, TODO list, notes file) into a project. Matches items on ref, so repeating it updates instead of duplicating. New items are added in the order given; on existing issues your title, description, labels and estimate win, while priority and order stay as people set them in Issuer (unless take_priority). Work in progress is never pulled back except to close it. Returns what was created, updated, closed, and which synced issues are missing from your list."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in syncIn) (*mcp.CallToolResult, any, error) {
+			a, err := writer(ctx)
+			if err != nil {
+				return toolErr(err)
+			}
+			res, err := s.st.Sync(ctx, in.Project, in.Items, store.SyncOptions{Agent: in.Agent, Missing: in.Missing, TakePriority: in.TakePriority}, a)
+			if err != nil {
+				return toolErr(err)
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "Synced %d items into %s: %d created, %d updated, %d unchanged, %d closed.\n",
+				len(in.Items), strings.ToUpper(in.Project), len(res.Created), len(res.Updated), res.Unchanged, len(res.Closed))
+			if len(res.Created) > 0 {
+				b.WriteString("Created: " + strings.Join(res.Created, ", ") + "\n")
+			}
+			if len(res.Updated) > 0 {
+				b.WriteString("Updated: " + strings.Join(res.Updated, ", ") + "\n")
+			}
+			if len(res.Closed) > 0 {
+				b.WriteString("Closed: " + strings.Join(res.Closed, ", ") + "\n")
+			}
+			if len(res.Missing) > 0 {
+				b.WriteString("Open in Issuer but not in your list (left as they are):\n")
+				for _, m := range res.Missing {
+					fmt.Fprintf(&b, "  %s  ref %s  %s\n", m.Key, m.Ref, m.Title)
+				}
+			}
+			b.WriteString("ref -> issue:\n")
+			for _, it := range in.Items {
+				if k, ok := res.Refs[strings.TrimSpace(it.Ref)]; ok {
+					fmt.Fprintf(&b, "  %s -> %s\n", it.Ref, k)
+				}
+			}
+			fmt.Fprintf(&b, "%s/p/%s/backlog", s.cfg.BaseURL, strings.ToUpper(in.Project))
+			return text(b.String()), nil, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "prioritize_backlog", Annotations: rw,
+		Description: "Reorder issues (highest first) and optionally set their priorities. The named issues end up together in this order, where the highest of them was; every other issue keeps its relative order. Give your reasons to the user; people can reorder by dragging in Issuer too."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in orderIn) (*mcp.CallToolResult, any, error) {
+			a, err := writer(ctx)
+			if err != nil {
+				return toolErr(err)
+			}
+			for k, p := range in.Priorities {
+				p := p
+				if _, err := s.st.UpdateIssue(ctx, k, store.Patch{Priority: &p}, a); err != nil {
+					return toolErr(err)
+				}
+			}
+			if len(in.Order) >= 2 {
+				if err := s.st.Order(ctx, in.Order, a); err != nil {
+					return toolErr(err)
+				}
+			}
+			msg := fmt.Sprintf("Done: %d reordered, %d priorities set.", len(in.Order), len(in.Priorities))
+			if len(in.Order) > 0 {
+				msg += " Order now: " + strings.ToUpper(strings.Join(in.Order, " > "))
+			}
+			return text(msg), nil, nil
 		})
 }

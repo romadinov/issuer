@@ -17,7 +17,7 @@ the directory you are in (see: issuer link).
   issuer link KEY                                 # this repository belongs to project KEY
   issuer project                                  # which project is this directory?
 
-  issuer [list] [--backlog | --all | --mine | --triage] [-q TEXT] [--label L] [--delegated]
+  issuer [list] [--backlog | --all | --mine | --triage] [-q TEXT] [--label L] [--delegated] [--agent NAME]
   issuer show ID
   issuer new "Title" [-d "Description" | -d -] [--todo | --triage | -s STATUS]
              [-p urgent|high|medium|low] [--delegate] [--me | -a EMAIL] [-l LABEL]...
@@ -33,6 +33,13 @@ the directory you are in (see: issuer link).
   issuer done ID "what changed and how it was checked" [--review] [--pr URL] [--no-commit]
   issuer release ID ["where you got to"] [-s STATUS]
 
+  issuer register NAME [-P KEY [--create "Project name"]] [-d "what this agent looks after"]
+                                  # register this repository's agent (idempotent)
+  issuer agents                   # registered agents
+  issuer sync FILE|- [--agent NAME] [--missing keep|done|canceled] [--take-priority]
+                                  # upsert your own backlog; FILE is JSON: [{"ref","title",...}]
+  issuer order ID ID [ID...]      # put these together in this order, highest first
+
   issuer skill-install            # ~/.claude/skills/issuer/SKILL.md
   issuer --json ...               # raw JSON instead of text, for scripts
   issuer version
@@ -41,7 +48,7 @@ import base64, fcntl, hashlib, http.server, json, os, re, secrets, socket, subpr
 import urllib.error, urllib.parse, urllib.request, webbrowser
 from pathlib import Path
 
-VERSION = "1.0"
+VERSION = "1.1"
 URL = os.environ.get("ISSUER_URL", "https://issuer.mb.mesangebleue.io").rstrip("/")
 AUTH = Path.home() / ".claude" / "issuer" / "auth.json"   # client id and expiry only; tokens live in the keychain
 JSON = False
@@ -306,6 +313,8 @@ def line(i):
         meta.append("blocked by " + ",".join(i["blocked_by"]))
     if i.get("labels"):
         meta.append("#" + " #".join(i["labels"]))
+    if i.get("external_ref"):
+        meta.append("ref " + i["external_ref"])
     return f"{i['key']:<9} {i['status']:<11} {i['title']}" + (f"  ({'; '.join(meta)})" if meta else "")
 
 def show(d):
@@ -431,6 +440,63 @@ def main(argv):
         out(api("GET", "/me"))
     elif cmd == "skill-install":
         skill_install()
+    elif cmd == "register":
+        pos, opt = parse(rest, {}, {"-P": "project", "--project": "project", "--create": "create",
+                                    "-d": "description", "--description": "description"})
+        if len(pos) != 1:
+            sys.exit('usage: issuer register NAME [-P KEY [--create "Project name"]] [-d "description"]')
+        body = {"name": pos[0], "repo": git("remote", "get-url", "origin"),
+                "project": opt.get("project", os.environ.get("ISSUER_PROJECT", "")),
+                "project_name": opt.get("create", ""), "description": opt.get("description", "")}
+        g = api("POST", "/agents", body)
+        if JSON:
+            return out(g)
+        print(f"Agent {g['name']} registered in {g['project']} ({g['open']} open). {URL}/p/{g['project']}")
+    elif cmd == "agents":
+        gs = api("GET", "/agents")
+        if JSON:
+            return out(gs)
+        for g in gs:
+            last = (g.get("last_sync_at") or "never")[:16].replace("T", " ")
+            print(f"{g['name']:<16} {g['project']:<8} {g['open']:>3} open  synced {last:<16}  {g['repo']}")
+        if not gs:
+            print("No agents registered yet: issuer register NAME")
+    elif cmd == "sync":
+        pos, opt = parse(rest, {"--take-priority": "take"}, {"--agent": "agent", "--missing": "missing",
+                                                              "-P": "project", "--project": "project"})
+        if len(pos) != 1:
+            sys.exit("usage: issuer sync FILE|- [--agent NAME] [--missing keep|done|canceled] [--take-priority]")
+        raw = sys.stdin.read() if pos[0] == "-" else Path(pos[0]).read_text()
+        items = json.loads(raw)
+        if isinstance(items, dict):
+            items = items.get("items", [])
+        for it in items:
+            if isinstance(it.get("priority"), str):
+                it["priority"] = prio(it["priority"])
+        key = opt.get("project") or os.environ.get("ISSUER_PROJECT", "")
+        if not key and opt.get("agent"):
+            # The agent's own project, whichever repository this runs in.
+            key = next((g["project"] for g in api("GET", "/agents") if g["name"] == opt["agent"].lower()), "")
+        key = key.upper() or project(opt)
+        res = api("POST", f"/projects/{key}/sync", {"items": items, "agent": opt.get("agent", ""),
+                                                              "missing": opt.get("missing", ""),
+                                                              "take_priority": bool(opt.get("take"))})
+        if JSON:
+            return out(res)
+        print(f"{len(items)} items: {len(res['created'])} created, {len(res['updated'])} updated, "
+              f"{res['unchanged']} unchanged, {len(res['closed'])} closed.")
+        for k in ("created", "updated", "closed"):
+            if res[k]:
+                print(f"{k}: {', '.join(res[k])}")
+        if res["missing"]:
+            print("Open in issuer but not in your list (left as they are):")
+            for m in res["missing"]:
+                print(f"  {m['key']:<9} ref {m['ref']}  {m['title']}")
+    elif cmd == "order":
+        if len(rest) < 2:
+            sys.exit("usage: issuer order ID ID [ID...]   (highest priority first)")
+        api("POST", "/order", {"order": rest})
+        print("Order: " + " > ".join(r.upper() for r in rest))
     elif cmd == "projects":
         ps = api("GET", "/projects")
         if JSON:
@@ -462,7 +528,7 @@ def main(argv):
         pos, opt = parse(rest, {"--backlog": "backlog", "--all": "all", "--mine": "mine", "--triage": "triage",
                                 "--delegated": "delegated", "--everywhere": "everywhere"},
                          {"-q": "q", "--label": "label", "-l": "label", "-P": "project", "--project": "project",
-                          "-s": "status", "--status": "status"})
+                          "-s": "status", "--status": "status", "--agent": "agent"})
         q = {}
         if not opt.get("everywhere") and not (opt.get("mine") and "project" not in opt and not git("remote", "get-url", "origin")):
             q["project"] = project(opt)
@@ -480,7 +546,7 @@ def main(argv):
             q["assignee"] = "me"
         if opt.get("delegated"):
             q["delegate"] = "1"
-        for k in ("q", "label"):
+        for k in ("q", "label", "agent"):
             if k in opt:
                 q[k] = opt[k]
         is_ = api("GET", "/issues?" + urllib.parse.urlencode(q))

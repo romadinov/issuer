@@ -17,6 +17,9 @@
 {{range .All}}
 <section class="card{{if .Archived}} archived{{end}}">
 <h2><a href="/p/{{.Key}}"><span class="pkey">{{.Key}}</span> {{.Name}}</a> <span class="muted small">{{.Open}} open{{if .Archived}} · archived{{end}}</span></h2>
+{{with index $.Agents .Key}}<table class="agents"><thead><tr><th>Agent</th><th>Repository</th><th>Open</th><th>Last sync</th></tr></thead><tbody>
+{{range .}}<tr><td><b>{{.Name}}</b>{{with .Description}}<div class="muted small">{{.}}</div>{{end}}</td><td class="small">{{.Repo}}</td><td><a href="/p/{{.Project}}/all?agent={{.Name}}">{{.Open}}</a></td><td class="small muted">{{with .LastSyncAt}}{{date .}}{{else}}never{{end}}</td></tr>
+{{end}}</tbody></table>{{end}}
 <form method="post" action="/projects/{{.Key}}">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <div class="row"><label class="grow">Name<input name="name" value="{{.Name}}" required></label><label class="grow">Description<input name="description" value="{{.Description}}"></label></div>

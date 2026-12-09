@@ -195,6 +195,10 @@ type Issue struct {
 	BlockedBy []string `json:"blocked_by,omitempty"`
 	Children  int      `json:"children,omitempty"`
 	ChildDone int      `json:"children_done,omitempty"`
+	// ExternalRef is the item's id in the backlog it was synced from.
+	ExternalRef string `json:"external_ref,omitempty"`
+	// Agent is the registered agent the issue is addressed to.
+	Agent string `json:"agent,omitempty"`
 }
 
 func (i Issue) StatusName() string   { return StatusNames[i.Status] }
@@ -209,7 +213,8 @@ const issueCols = `i.id, p.key || '-' || i.number, p.key, i.number, i.title, i.d
 		JOIN issues bi ON bi.id = b.blocker_id JOIN projects bp ON bp.id = bi.project_id
 		WHERE b.blocked_id = i.id AND bi.status NOT IN ('done','canceled')), '{}'),
 	(SELECT count(*) FROM issues c WHERE c.parent_id = i.id),
-	(SELECT count(*) FROM issues c WHERE c.parent_id = i.id AND c.status IN ('done','canceled'))`
+	(SELECT count(*) FROM issues c WHERE c.parent_id = i.id AND c.status IN ('done','canceled')),
+	i.external_ref, i.agent`
 
 const issueFrom = ` FROM issues i JOIN projects p ON p.id = i.project_id `
 
@@ -219,7 +224,7 @@ func scanIssue(r pgx.Row) (Issue, error) {
 	err := r.Scan(&i.ID, &i.Key, &i.Project, &i.Number, &i.Title, &i.Description, &i.Status, &i.Priority,
 		&i.Assignee, &i.Delegate, &est, &i.Labels, &i.Parent, &i.Rank, &i.ClaimedBy, &i.ClaimedAt, &i.Branch,
 		&i.CreatedBy, &i.CreatedActor, &i.CreatedClient, &i.CreatedAt, &i.UpdatedAt, &i.StartedAt, &i.CompletedAt,
-		&i.BlockedBy, &i.Children, &i.ChildDone)
+		&i.BlockedBy, &i.Children, &i.ChildDone, &i.ExternalRef, &i.Agent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return i, ErrNotFound
 	}
@@ -273,6 +278,7 @@ type Filter struct {
 	Parent    string // children of this issue
 	Query     string
 	Unclaimed bool
+	Agent     string // addressed to this registered agent
 	Limit     int
 }
 
@@ -302,6 +308,9 @@ func (s *Store) ListIssues(ctx context.Context, f Filter) ([]Issue, error) {
 	}
 	if f.Label != "" {
 		where = append(where, "i.labels @> ARRAY["+arg(f.Label)+"]::text[]")
+	}
+	if f.Agent != "" {
+		where = append(where, "i.agent = "+arg(strings.ToLower(f.Agent)))
 	}
 	if f.Unclaimed {
 		where = append(where, "i.claimed_by = ''")
@@ -347,6 +356,8 @@ type NewIssue struct {
 	Labels      []string `json:"labels,omitempty"`
 	Parent      string   `json:"parent,omitempty"`
 	BlockedBy   []string `json:"blocked_by,omitempty"`
+	Agent       string   `json:"agent,omitempty"`
+	ExternalRef string   `json:"external_ref,omitempty"`
 }
 
 func cleanLabels(in []string) []string {
@@ -405,13 +416,18 @@ func (s *Store) CreateIssue(ctx context.Context, in NewIssue, a Actor) (Issue, e
 		}
 		var id int64
 		err = tx.QueryRow(ctx, `INSERT INTO issues (project_id, number, title, description, status, priority, assignee,
-				delegate, estimate, labels, parent_id, rank, created_by, created_actor, created_client, started_at, completed_at)
+				delegate, estimate, labels, parent_id, rank, created_by, created_actor, created_client, started_at, completed_at,
+				agent, external_ref)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
 				(SELECT coalesce(max(rank), 0) + 1 FROM issues WHERE project_id = $1), $12, $13, $14,
 				CASE WHEN $5 IN ('in_progress','in_review') THEN now() END,
-				CASE WHEN $5 IN ('done','canceled') THEN now() END)
+				CASE WHEN $5 IN ('done','canceled') THEN now() END, $15, $16)
 			RETURNING id`, pid, n, in.Title, in.Description, in.Status, in.Priority, strings.ToLower(strings.TrimSpace(in.Assignee)),
-			in.Delegate, in.Estimate, cleanLabels(in.Labels), parent, a.Email, a.Kind, a.Client).Scan(&id)
+			in.Delegate, in.Estimate, cleanLabels(in.Labels), parent, a.Email, a.Kind, a.Client,
+			strings.ToLower(strings.TrimSpace(in.Agent)), strings.TrimSpace(in.ExternalRef)).Scan(&id)
+		if isUnique(err) {
+			return fmt.Errorf("%w: an issue in %s already has external_ref %q", ErrExists, pkey, in.ExternalRef)
+		}
 		if err != nil {
 			return err
 		}
@@ -453,6 +469,7 @@ type Patch struct {
 	AddLabels   []string  `json:"add_labels,omitempty"`
 	Parent      *string   `json:"parent,omitempty"`
 	Branch      *string   `json:"branch,omitempty"`
+	Agent       *string   `json:"agent,omitempty"`
 }
 
 func (s *Store) UpdateIssue(ctx context.Context, key string, in Patch, a Actor) (Issue, error) {
@@ -574,6 +591,21 @@ func (s *Store) UpdateIssue(ctx context.Context, key string, in Patch, a Actor) 
 		}
 		if in.Branch != nil {
 			if err := change("branch", "branch", cur.Branch, strings.TrimSpace(*in.Branch), strings.TrimSpace(*in.Branch)); err != nil {
+				return err
+			}
+		}
+		if in.Agent != nil {
+			ag := strings.ToLower(strings.TrimSpace(*in.Agent))
+			if ag != "" {
+				var ok bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE name = $1)`, ag).Scan(&ok); err != nil {
+					return err
+				}
+				if !ok {
+					return fmt.Errorf("no registered agent %q", ag)
+				}
+			}
+			if err := change("agent", "agent", cur.Agent, ag, ag); err != nil {
 				return err
 			}
 		}

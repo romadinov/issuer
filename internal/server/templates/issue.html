@@ -70,6 +70,8 @@
   <label>Blocked by<input data-field="blocked_by" data-value="{{join $i.BlockedBy ", "}}" value="{{join $i.BlockedBy ", "}}" placeholder="issue ids"></label>
   {{if $i.Blocks}}<p class="small">Blocks {{range $n, $b := $i.Blocks}}{{if $n}}, {{end}}<a href="/issue/{{$b}}">{{$b}}</a>{{end}}</p>{{end}}
   {{if $i.Branch}}<p class="small">Branch <code>{{$i.Branch}}</code></p>{{end}}
+  {{if $i.Agent}}<p class="small">Agent <a href="/p/{{$i.Project}}/all?agent={{$i.Agent}}"><b>{{$i.Agent}}</b></a></p>{{end}}
+  {{if $i.ExternalRef}}<p class="small muted" title="Its id in the agent's own backlog; sync_backlog matches on it">Synced ref <code>{{$i.ExternalRef}}</code></p>{{end}}
   <p class="muted small">Created {{date $i.CreatedAt}} by {{$i.CreatedBy}} {{via $i.CreatedActor $i.CreatedClient}}</p>
   {{with $i.StartedAt}}<p class="muted small">Started {{date .}}</p>{{end}}
   {{with $i.CompletedAt}}<p class="muted small">Closed {{date .}}</p>{{end}}

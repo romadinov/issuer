@@ -294,6 +294,15 @@
     const typing = t.matches && t.matches('input, textarea, select, [contenteditable]');
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (pal.open) pal.close(); else openPalette(); return; }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && typing && t.form) { e.preventDefault(); t.form.requestSubmit(); return; }
+    // Alt+↑/↓ moves the selected issue up or down the backlog.
+    if (e.altKey && !typing && !$('dialog[open]') && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && cur && !single()) {
+      e.preventDefault();
+      const rs = rows().filter((r) => r.dataset.project === cur.dataset.project && r.dataset.status === cur.dataset.status);
+      const i = rs.indexOf(cur), up = e.key === 'ArrowUp', n = rs[up ? i - 1 : i + 1];
+      if (n) api('POST', '/issues/' + cur.dataset.key + '/move', up ? { before: n.dataset.key } : { after: n.dataset.key })
+        .then(refresh).catch((err) => toast(err.message, true));
+      return;
+    }
     if (typing || $('dialog[open]') || e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     if (gPending && Date.now() - gPending < 1200) {
@@ -356,12 +365,16 @@
     const t = dropTarget(e);
     if (!t) return;
     e.preventDefault();
-    const key = dragged.dataset.key;
+    // dragend clears `dragged` while the requests below are in flight.
+    const src = dragged, key = src.dataset.key;
     try {
       if (t.matches('.issue')) {
-        await api('POST', '/issues/' + key + '/move', { before: t.dataset.key });
-        if (t.dataset.status !== dragged.dataset.status) await api('PATCH', '/issues/' + key + '/', { status: t.dataset.status });
-      } else if (t.dataset.status !== dragged.dataset.status) {
+        // The lower half of a row drops after it, so the last place is reachable.
+        const box = t.getBoundingClientRect();
+        const after = e.clientY > box.top + box.height / 2;
+        await api('POST', '/issues/' + key + '/move', after ? { after: t.dataset.key } : { before: t.dataset.key });
+        if (t.dataset.status !== src.dataset.status) await api('PATCH', '/issues/' + key + '/', { status: t.dataset.status });
+      } else if (t.dataset.status !== src.dataset.status) {
         await api('PATCH', '/issues/' + key + '/', { status: t.dataset.status });
       }
       refresh();

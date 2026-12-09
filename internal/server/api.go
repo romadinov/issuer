@@ -152,6 +152,64 @@ func (s *Server) apiRoutes(r chi.Router) {
 		writeJSON(w, 200, p)
 	})
 
+	// Agents register themselves (idempotent) and sync their own backlog.
+	r.Get("/agents", func(w http.ResponseWriter, r *http.Request) {
+		as, err := s.st.ListAgents(r.Context(), r.URL.Query().Get("project"))
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		if as == nil {
+			as = []store.Agent{}
+		}
+		writeJSON(w, 200, as)
+	})
+	r.Post("/agents", func(w http.ResponseWriter, r *http.Request) {
+		var in store.Registration
+		if !readJSON(w, r, &in) {
+			return
+		}
+		g, created, err := s.st.Register(r.Context(), in, actor(me(r)))
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		code := 200
+		if created {
+			code = 201
+		}
+		writeJSON(w, code, g)
+	})
+	r.Post("/projects/{key}/sync", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			store.SyncOptions
+			Items []store.SyncItem `json:"items"`
+		}
+		if !readJSON(w, r, &in) {
+			return
+		}
+		res, err := s.st.Sync(r.Context(), chi.URLParam(r, "key"), in.Items, in.SyncOptions, actor(me(r)))
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		writeJSON(w, 200, res)
+	})
+	// {"order": ["ISS-4", "ISS-2", ...]} highest first.
+	r.Post("/order", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Order []string `json:"order"`
+		}
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if err := s.st.Order(r.Context(), in.Order, actor(me(r))); err != nil {
+			storeErr(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
 	r.Get("/issues", s.apiList)
 	r.Post("/issues", func(w http.ResponseWriter, r *http.Request) {
 		var in store.NewIssue
@@ -306,7 +364,8 @@ func (s *Server) next(r *http.Request, project string, claim bool, session, bran
 func filterFromQuery(r *http.Request) store.Filter {
 	q := r.URL.Query()
 	f := store.Filter{Project: q.Get("project"), Assignee: q.Get("assignee"), Label: q.Get("label"),
-		Parent: q.Get("parent"), Query: q.Get("q"), All: q.Get("all") == "1", Unclaimed: q.Get("unclaimed") == "1"}
+		Parent: q.Get("parent"), Query: q.Get("q"), All: q.Get("all") == "1", Unclaimed: q.Get("unclaimed") == "1",
+		Agent: q.Get("agent")}
 	if f.Assignee == "me" {
 		f.Assignee = me(r).Email
 	}

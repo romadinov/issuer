@@ -1,16 +1,19 @@
 ---
 name: issuer
-description: Work with issuer, the team's issue and backlog tracker (https://issuer.mb.mesangebleue.io) built for Claude Code sessions — find the project for the current repository, list the backlog, file issues, take the next delegated issue, comment, and finish with a summary and commits. Use when the user says "file an issue", "add this to the backlog", "what's next", "work on the next issue", "work on ISS-12", "what's in the backlog", "mark it done", mentions issuer or an issue id like ISS-12, or when you notice a problem outside the task that should be recorded rather than fixed silently.
+description: Work with issuer, the team's issue and backlog tracker (https://issuer.mb.mesangebleue.io) built for Claude Code sessions — register this repository's agent, sync its own backlog into issuer, prioritise and reorder the backlog, find the project for the current repository, file issues, take the next delegated issue, comment, and finish with a summary and commits. Use when the user says "register with issuer", "sync the backlog", "send your backlog to issuer", "prioritise the backlog", "what's next", "work on the next issue", "work on ISS-12", "file an issue", "add this to the backlog", "what's in the backlog", "mark it done", mentions issuer or an issue id like ISS-12, or when you notice a problem outside the task that should be recorded rather than fixed silently.
 ---
 
 # issuer
 
 The tracker holds projects; each project has issues named KEY-number (ISS-12) and lists the git
-repositories it covers. Two ways in, same data and same sign-in:
+repositories it covers. An **agent** is the standing identity of the Claude Code session that looks
+after a repository (for example `mesangebleue` for the platform repository). Two ways in, same data and
+same sign-in:
 
-- **MCP tools** (server `issuer`): `find_project`, `list_issues`, `get_issue`, `create_issue`,
-  `update_issue`, `next_issue`, `claim_issue`, `add_comment`, `add_link`, `finish_issue`,
-  `release_issue`. Prefer these when they are connected.
+- **MCP tools** (server `issuer`): `register_agent`, `list_agents`, `sync_backlog`,
+  `prioritize_backlog`, `find_project`, `list_issues`, `get_issue`, `create_issue`, `update_issue`,
+  `next_issue`, `claim_issue`, `add_comment`, `add_link`, `finish_issue`, `release_issue`. Prefer these
+  when they are connected.
 - **CLI** `issuer`, when the MCP server is not connected. It finds the project from the git remote of
   the current directory. `issuer --help` lists everything.
 
@@ -18,11 +21,63 @@ If neither works, tell the user: `claude mcp add --transport http --scope user i
 https://issuer.mb.mesangebleue.io/mcp`, or `curl -fsSL https://issuer.mb.mesangebleue.io/install.sh | sh`
 then `issuer login`.
 
+## Register (once per repository)
+
+"Register with issuer": pick a short lowercase agent name the user will recognise (the repository's or
+the role's name; ask if unsure), then:
+
+- MCP: `register_agent` with `name`, `repo` (output of `git remote get-url origin`), a one-line
+  `description` of what you look after, and `project` when the user named one.
+- CLI: `issuer register NAME [-P KEY] [-d "what I look after"]`.
+
+If no project covers the repository, ask the user for the project key; to create one pass
+`project_name` too (CLI `--create "Name"`). Registering again is safe: it updates the entry. Note the
+agent name and project key in the repository's agent notes (CLAUDE.md or equivalent) so later sessions
+reuse them instead of registering under a new name.
+
+## Sync your backlog
+
+"Sync / send your backlog to issuer": your own list of pending work (BACKLOG.md, TODO.md, an
+AGENT-COLLAB file, a notes section, open items in memory) goes into the project as issues.
+
+1. **Collect** every open item, highest priority first, and closed ones you still list as done.
+2. **Give each a stable `ref`**: an id that will not change when the wording does (an existing id
+   like `B-12`, a heading slug, `file#anchor`). Never the title if the title may be edited. If the
+   source has no ids, add them to the source first so the next sync matches.
+3. **Map the fields**: `title` (the outcome or defect), `description` (Markdown, enough for a session
+   with no other context: where, what, what done looks like), `status` (`backlog` by default, `todo`
+   when ready to start, `triage` when unconfirmed, `done`/`canceled` for closed items), `priority`
+   (1 urgent, 2 high, 3 medium, 4 low), `labels`, and `delegate: true` only when the user agreed a
+   session may pick it up.
+4. **Send it**: MCP `sync_backlog` with `project`, `agent` and `items`; CLI
+   `issuer sync items.json --agent NAME` (a JSON array of the same objects, `-` reads stdin).
+5. **Report** to the user: created, updated, and the issues listed as missing (in issuer but no longer
+   in your list). Ask before closing those; then sync again with `missing: done` (or `canceled`).
+
+Rules of the sync: matching is on `ref`, so repeating it never duplicates. Your title, description,
+labels and estimate win on each sync. Priority and order belong to issuer after the first sync (people
+reprioritise there); overwrite them only when the user says so (`take_priority`, CLI
+`--take-priority`). Work in progress is never pulled back, only closed. After the first sync, prefer
+issuer as the backlog: file new items there instead of in the local list, or keep both and re-sync.
+Never put secrets in an item.
+
+## Prioritise
+
+People drag issues on the project's Backlog view and set priority with the `P` key. Agents:
+
+- "Prioritise the backlog": read it (`list_issues` with `status: backlog,todo`, CLI
+  `issuer --backlog`), propose an order with a one-line reason per move, and apply it only once the
+  user agrees, unless they asked you to just do it.
+- Apply with `prioritize_backlog`: `order` lists issue ids highest first (they end up together in
+  that order where the highest of them was; issues you do not name keep their relative order) and `priorities` optionally sets
+  priority per id. CLI: `issuer order ISS-4 ISS-2 ISS-9`, and `issuer set ISS-4 -p high`.
+- `next_issue` hands out urgent first, then backlog order, so the order is what sessions will work on.
+
 ## Which project
 
 `find_project` with the output of `git remote get-url origin` (CLI: `issuer project`). If no project
-covers the repository, ask the user which one it belongs to and link it (`link_repo`, or
-`issuer link KEY`); do not guess and do not create a project unasked.
+covers the repository, ask the user which one it belongs to and register or link it (`register_agent`,
+`link_repo`, or `issuer link KEY`); do not guess and do not create a project unasked.
 
 ## Statuses
 
@@ -45,6 +100,8 @@ team is happy for a Claude Code session to pick the issue up.
 5. **Stopping early**: `release_issue` with a comment saying where you got to and what is left.
    Never leave an issue claimed and In Progress when the session is not working on it.
 
+Issues addressed to you: `list_issues` with `agent: NAME` (CLI `issuer --agent NAME`).
+
 ## Filing an issue
 
 - Search first (`list_issues` with `query`, CLI `issuer -q "words"`) so you do not file a duplicate.
@@ -52,7 +109,8 @@ team is happy for a Claude Code session to pick the issue up.
   (files, URLs, commands, the exact error text), and what done looks like. Write it so a session with
   no other context could do the work.
 - The user asked you to file it: use the status they imply; default `backlog`. Set `delegate` only
-  when they say a Claude session may take it.
+  when they say a Claude session may take it. Address it to another agent with `agent` when that
+  agent's repository is where the work happens.
 - You noticed it yourself, outside the task: file it as `triage`, tell the user you did, and carry on
   with the task. Do not fix unrelated problems silently and do not let them pass unrecorded.
 - Split work with `parent` (sub-issues) and order it with `blocked_by`.

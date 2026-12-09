@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · issuer</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v={{.AssetV}}">
 </head>
 <body{{if .Bare}} class="bare"{{end}}>
 {{if and .Me (not .Bare)}}
@@ -25,6 +25,7 @@
   <nav class="foot">
     <a href="/projects"{{if eq .Path "/projects"}} class="on"{{end}}>Projects</a>
     <a href="/install"{{if eq .Path "/install"}} class="on"{{end}}>Connect Claude Code</a>
+    <a href="/skill"{{if eq .Path "/skill"}} class="on"{{end}}>Claude Code skill</a>
     <a href="/access"{{if eq .Path "/access"}} class="on"{{end}}>Access tokens</a>
     <button class="link" data-action="help">Keyboard shortcuts <kbd>?</kbd></button>
     <form action="/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="link" title="{{.Me.Email}}">Sign out</button></form>
@@ -64,12 +65,13 @@
     <tr><td><kbd>G</kbd> <kbd>M</kbd></td><td>My issues</td><td><kbd>G</kbd> <kbd>T</kbd></td><td>Triage</td></tr>
     <tr><td><kbd>G</kbd> <kbd>B</kbd></td><td>Project backlog</td><td><kbd>G</kbd> <kbd>O</kbd></td><td>Project board</td></tr>
     <tr><td><kbd>E</kbd></td><td>Edit the open issue</td><td><kbd>Esc</kbd></td><td>Close, or go back to the list</td></tr>
+    <tr><td><kbd>⌥</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td><td>Move the issue up or down the backlog</td><td>Drag</td><td>Reorder; drop on the lower half of a row to go after it</td></tr>
   </table>
   <p class="muted small">Drag a row onto another to reorder the backlog; drag a card between board columns to change its status.</p>
   <div class="actions"><button type="button" class="btn" data-action="close">Close</button></div>
 </dialog>
 <script type="application/json" id="boot">{{json .Boot}}</script>
-<script src="/static/app.js" defer></script>
+<script src="/static/app.js?v={{.AssetV}}" defer></script>
 {{end}}
 </body>
 </html>

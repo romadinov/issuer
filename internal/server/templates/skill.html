@@ -1,0 +1,20 @@
+{{define "content"}}
+<header class="bar"><h1>Claude Code skill</h1></header>
+<div class="narrow">
+<section class="card">
+<h2>Install</h2>
+<p>{{.Desc}}</p>
+<pre class="copyable" data-action="copy" title="Click to copy">curl -fsSL {{.BaseURL}}/install.sh | sh &amp;&amp; issuer login &amp;&amp; issuer skill-install</pre>
+<p class="muted">Installs the <code>issuer</code> CLI and writes <code>~/.claude/skills/issuer/SKILL.md</code>. For the MCP tools as well: <code>claude mcp add --transport http --scope user issuer {{.BaseURL}}/mcp</code>. Raw file: <a href="/skill/SKILL.md">SKILL.md</a>. Run <code>issuer skill-install</code> again to update it.</p>
+</section>
+<section class="card">
+<h2>For an agent: register and sync</h2>
+<p>Tell the Claude Code session that looks after a repository:</p>
+<pre class="copyable" data-action="copy" title="Click to copy">Register with issuer as an agent and sync your backlog into it.</pre>
+<p class="muted">It registers under a name (once per repository), sends its own backlog with a stable ref per item, and from then on re-syncs instead of keeping a second list. People reorder and reprioritise in Issuer (drag on the Backlog view); agents can do the same with <code>prioritize_backlog</code> or <code>issuer order</code>.</p>
+</section>
+<section class="card skill"><div class="md">
+{{md .Body}}</div>
+</section>
+</div>
+{{end}}

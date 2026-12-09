@@ -208,3 +208,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
   .issues .issue { padding: 0 12px; } .bar, .group h2 { padding-left: 12px; padding-right: 12px; }
   .issue .label, .issue .when { display: none; }
 }
+table.agents { width: 100%; border-collapse: collapse; font-size: 13px; margin: 4px 0 10px; }
+table.agents th, table.agents td { text-align: left; padding: 5px 8px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.agents th { font-weight: 500; color: var(--muted); }
+.card.skill h1 { font-size: 18px; margin: 4px 0 10px; }
+.card.skill h2 { font-size: 15px; margin: 18px 0 6px; }
+.card.skill ul, .card.skill ol { padding-left: 20px; }
+.card.skill li { margin: 3px 0; }
+.card.skill pre { overflow-x: auto; }
