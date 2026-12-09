@@ -1,0 +1,587 @@
+#!/usr/bin/env python3
+"""issuer: command-line tool for the issuer issue and backlog tracker.
+
+Install: curl -fsSL https://issuer.mb.mesangebleue.io/install.sh | sh
+Auth, first match wins: ISSUER_TOKEN; a personal token (keychain service
+"issuer", account "api-token"); or the OAuth login below, renewed
+automatically. Credentials live in the macOS keychain, or on Linux in
+~/.config/issuer/credentials.json (mode 600).
+URL: ISSUER_URL, default https://issuer.mb.mesangebleue.io.
+
+The project comes from -P KEY, else ISSUER_PROJECT, else the git remote of
+the directory you are in (see: issuer link).
+
+  issuer login | logout | auth-status | whoami
+  issuer projects
+  issuer mkproject KEY "Name" ["Description"]     # also links the current repository
+  issuer link KEY                                 # this repository belongs to project KEY
+  issuer project                                  # which project is this directory?
+
+  issuer [list] [--backlog | --all | --mine | --triage] [-q TEXT] [--label L] [--delegated]
+  issuer show ID
+  issuer new "Title" [-d "Description" | -d -] [--todo | --triage | -s STATUS]
+             [-p urgent|high|medium|low] [--delegate] [--me | -a EMAIL] [-l LABEL]...
+             [--parent ID] [--blocked-by ID]... [-e POINTS]
+  issuer set ID [-s STATUS] [-p PRIORITY] [-a EMAIL|me|none] [--delegate | --no-delegate]
+             [-t "Title"] [-d "Description"] [-l LABEL]... [--parent ID] [--blocked-by ID]... [-e POINTS]
+  issuer comment ID "Text"        # "-" reads standard input
+  issuer link-commit ID [SHA]     # default: HEAD of this repository
+  issuer link-pr ID URL
+
+  issuer next [--peek]            # claim the next delegated Todo issue
+  issuer start ID [--force]       # claim a named issue (moves it to In Progress)
+  issuer done ID "what changed and how it was checked" [--review] [--pr URL] [--no-commit]
+  issuer release ID ["where you got to"] [-s STATUS]
+
+  issuer skill-install            # ~/.claude/skills/issuer/SKILL.md
+  issuer --json ...               # raw JSON instead of text, for scripts
+  issuer version
+"""
+import base64, fcntl, hashlib, http.server, json, os, re, secrets, socket, subprocess, sys, time
+import urllib.error, urllib.parse, urllib.request, webbrowser
+from pathlib import Path
+
+VERSION = "1.0"
+URL = os.environ.get("ISSUER_URL", "https://issuer.mb.mesangebleue.io").rstrip("/")
+AUTH = Path.home() / ".claude" / "issuer" / "auth.json"   # client id and expiry only; tokens live in the keychain
+JSON = False
+
+CREDS = Path.home() / ".config" / "issuer" / "credentials.json"
+KEYCHAIN = sys.platform == "darwin" and os.path.exists("/usr/bin/security")
+
+def _creds():
+    try:
+        return json.loads(CREDS.read_text())
+    except Exception:
+        return {}
+
+def _save_creds(c):
+    CREDS.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(CREDS, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(c, f)
+    os.chmod(CREDS, 0o600)
+
+def kc_get(account):
+    if not KEYCHAIN:
+        return _creds().get(account, "")
+    r = subprocess.run(["security", "find-generic-password", "-s", "issuer", "-a", account, "-w"],
+                       capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+def kc_set(account, value):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        sys.exit("unexpected token format; not stored")
+    if not KEYCHAIN:
+        c = _creds(); c[account] = value; _save_creds(c)
+        return
+    subprocess.run(["security", "-i"], input=f'add-generic-password -U -s issuer -a {account} -w "{value}"\n',
+                   text=True, capture_output=True, check=True)
+
+def kc_del(account):
+    if not KEYCHAIN:
+        c = _creds(); c.pop(account, None); _save_creds(c)
+        return
+    subprocess.run(["security", "delete-generic-password", "-s", "issuer", "-a", account], capture_output=True)
+
+def load_auth():
+    try:
+        a = json.loads(AUTH.read_text())
+        return a if a.get("url") == URL else {}
+    except Exception:
+        return {}
+
+def save_auth(a):
+    AUTH.parent.mkdir(parents=True, exist_ok=True)
+    a["url"] = URL
+    AUTH.write_text(json.dumps(a, indent=2))
+
+def post_form(path, fields):
+    req = urllib.request.Request(URL + path, data=urllib.parse.urlencode(fields).encode(), method="POST")
+    req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read() or b"{}")
+
+def store_tokens(a, t):
+    kc_set("refresh-token", t["refresh_token"])
+    kc_set("access-token", t["access_token"])
+    a["access_expires_at"] = int(time.time()) + int(t.get("expires_in", 3600))
+    a["scope"] = t.get("scope", "")
+    save_auth(a)
+
+def oauth_token():
+    """A live access token from the login, refreshing it when it is about to
+    expire. Refresh tokens rotate and a reused one revokes the whole login,
+    so concurrent issuer runs take a lock and re-read before refreshing."""
+    a = load_auth()
+    if not a.get("client_id"):
+        return ""
+    AUTH.parent.mkdir(parents=True, exist_ok=True)
+    with open(AUTH.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        a = load_auth()
+        acc = kc_get("access-token")
+        if acc and a.get("access_expires_at", 0) > time.time() + 60:
+            return acc
+        rt = kc_get("refresh-token")
+        if not rt:
+            return ""
+        try:
+            t = post_form("/oauth/token", {"grant_type": "refresh_token", "refresh_token": rt,
+                                           "client_id": a["client_id"]})
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 401):
+                kc_del("refresh-token"); kc_del("access-token")
+                sys.exit("Your issuer login expired or was revoked. Run: issuer login")
+            raise
+        store_tokens(a, t)
+        return t["access_token"]
+
+def token():
+    t = os.environ.get("ISSUER_TOKEN", "").strip() or kc_get("api-token") or oauth_token()
+    if not t:
+        sys.exit("Not signed in. Run: issuer login   (or set ISSUER_TOKEN to a personal token from "
+                 f"{URL}/access)")
+    return t
+
+def login():
+    a = load_auth()
+    if not a.get("client_id"):
+        req = urllib.request.Request(URL + "/oauth/register", method="POST", data=json.dumps({
+            "redirect_uris": ["http://127.0.0.1/callback"], "token_endpoint_auth_method": "none",
+            "client_name": f"issuer CLI ({socket.gethostname().split('.')[0]})"}).encode())
+        req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            a["client_id"] = json.loads(r.read())["client_id"]
+        save_auth(a)
+
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(16)
+    got = {}
+
+    class Callback(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            if u.path != "/callback":
+                self.send_response(404); self.end_headers(); return
+            got.update({k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()})
+            ok = "code" in got and got.get("state") == state
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(("<p>Signed in to issuer. You can close this tab.</p>" if ok else
+                              "<p>Sign-in failed; see the terminal.</p>").encode())
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Callback)
+    redirect = f"http://127.0.0.1:{srv.server_port}/callback"
+    auth_url = URL + "/oauth/authorize?" + urllib.parse.urlencode({
+        "response_type": "code", "client_id": a["client_id"], "redirect_uri": redirect, "scope": "read write",
+        "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
+    print(f"Opening your browser to sign in. If it doesn't open, visit:\n  {auth_url}", file=sys.stderr)
+    webbrowser.open(auth_url)
+    srv.timeout = 1
+    deadline = time.time() + 300
+    while not got and time.time() < deadline:
+        srv.handle_request()
+    srv.server_close()
+    if not got:
+        sys.exit("Timed out waiting for the browser sign-in.")
+    if got.get("state") != state:
+        sys.exit("Sign-in response had the wrong state; ignored.")
+    if "code" not in got:
+        sys.exit(f"Sign-in refused: {got.get('error', 'unknown')} {got.get('error_description', '')}".strip())
+    t = post_form("/oauth/token", {"grant_type": "authorization_code", "code": got["code"], "redirect_uri": redirect,
+                                   "client_id": a["client_id"], "code_verifier": verifier})
+    store_tokens(a, t)
+
+def logout():
+    for acct in ("refresh-token", "access-token"):
+        v = kc_get(acct)
+        if v:
+            try:
+                post_form("/oauth/revoke", {"token": v})
+            except Exception:
+                pass
+            kc_del(acct)
+    a = load_auth()
+    a.pop("access_expires_at", None)
+    save_auth(a)
+
+def auth_status():
+    if os.environ.get("ISSUER_TOKEN"):
+        return "ISSUER_TOKEN environment variable"
+    if kc_get("api-token"):
+        return "personal token (keychain issuer/api-token)"
+    a = load_auth()
+    if a.get("client_id") and kc_get("refresh-token"):
+        left = a.get("access_expires_at", 0) - time.time()
+        return (f"OAuth login, scope '{a.get('scope', '')}', access token "
+                + (f"valid {int(left // 60)} more min" if left > 0 else "expired (renews on next call)"))
+    return "not signed in"
+
+# Writes join this open changeset (--changeset N, or ISSUER_CHANGESET, which
+
+def git(*args):
+    r = subprocess.run(["git", *args], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+def session_label():
+    """Names this session on the issue: repository and branch, plus the Claude
+    Code session when there is one."""
+    top = git("rev-parse", "--show-toplevel")
+    parts = [Path(top).name if top else Path.cwd().name]
+    br = git("branch", "--show-current")
+    if br:
+        parts.append(br)
+    label = "@".join(parts)
+    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
+        label = "Claude Code " + label
+    return label + " on " + socket.gethostname().split(".")[0]
+
+def api(method, path, body=None, ok404=False):
+    req = urllib.request.Request(URL + "/api/v1" + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    req.add_header("Authorization", "Bearer " + token())
+    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
+        req.add_header("X-Issuer-Client", "Claude Code")
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode() or "null")
+    except urllib.error.HTTPError as e:
+        if ok404 and e.code == 404:
+            return None
+        msg = e.read().decode()
+        try:
+            msg = json.loads(msg).get("error", msg)
+        except Exception:
+            pass
+        sys.exit(f"issuer: {msg} (HTTP {e.code})")
+    except urllib.error.URLError as e:
+        sys.exit(f"issuer: cannot reach {URL}: {e.reason}")
+
+def project(opt):
+    """The project key for this command."""
+    key = opt.get("project") or os.environ.get("ISSUER_PROJECT", "")
+    if key:
+        return key.upper()
+    remote = git("remote", "get-url", "origin")
+    if not remote:
+        sys.exit("issuer: no project. This directory has no git remote 'origin'; pass -P KEY or set ISSUER_PROJECT.")
+    p = api("GET", "/projects?repo=" + urllib.parse.quote(remote, safe=""), ok404=True)
+    if not p:
+        sys.exit(f"issuer: no project covers {remote}. Run: issuer link KEY   (issuer projects lists them; "
+                 "issuer mkproject KEY \"Name\" creates one)")
+    return p["key"]
+
+PRIO = {"none": 0, "urgent": 1, "high": 2, "medium": 3, "med": 3, "low": 4}
+PRIO_NAME = ["-", "urgent", "high", "medium", "low"]
+
+def prio(v):
+    v = v.lower()
+    if v in PRIO:
+        return PRIO[v]
+    if v.isdigit() and int(v) <= 4:
+        return int(v)
+    sys.exit("issuer: priority is urgent, high, medium, low or none")
+
+def out(v):
+    print(json.dumps(v, indent=2))
+
+def line(i):
+    meta = []
+    if i["priority"]:
+        meta.append(PRIO_NAME[i["priority"]])
+    if i.get("assignee"):
+        meta.append("@" + i["assignee"].split("@")[0])
+    if i.get("claimed_by"):
+        meta.append("claimed: " + i["claimed_by"])
+    elif i.get("delegate"):
+        meta.append("delegated")
+    if i.get("blocked_by"):
+        meta.append("blocked by " + ",".join(i["blocked_by"]))
+    if i.get("labels"):
+        meta.append("#" + " #".join(i["labels"]))
+    return f"{i['key']:<9} {i['status']:<11} {i['title']}" + (f"  ({'; '.join(meta)})" if meta else "")
+
+def show(d):
+    if JSON:
+        return out(d)
+    print(f"{d['key']}  {d['title']}\n{d['url']}\n")
+    print(f"status:   {d['status']}\npriority: {PRIO_NAME[d['priority']]}\nassignee: {d.get('assignee') or '-'}"
+          f"\ndelegate: {'yes' if d.get('delegate') else 'no'}")
+    for k, label in (("estimate", "estimate"), ("parent", "parent"), ("branch", "branch"), ("claimed_by", "claimed by")):
+        if d.get(k) not in (None, ""):
+            print(f"{label + ':':<9} {d[k]}")
+    if d.get("labels"):
+        print("labels:   " + ", ".join(d["labels"]))
+    if d.get("blocked_by"):
+        print("blocked by (open): " + ", ".join(d["blocked_by"]))
+    if d.get("blocks"):
+        print("blocks:   " + ", ".join(d["blocks"]))
+    print("\n" + (d.get("description") or "(no description)"))
+    if d.get("children_list"):
+        print("\nSub-issues:")
+        for c in d["children_list"]:
+            print("  " + line(c))
+    if d.get("links"):
+        print("\nLinks:")
+        for l in d["links"]:
+            print(f"  {l['kind']:<7} {l['ref']} {l.get('title', '')}".rstrip())
+    for c in d.get("comments") or []:
+        via = f" via {c.get('client') or 'agent'}" if c.get("actor") == "agent" else ""
+        print(f"\n--- {c['author']}{via}, {c['created_at'][:16].replace('T', ' ')} UTC\n{c['body']}")
+
+def parse(argv, flags, values, multi=()):
+    """Tiny option parser: flags {"--x": "name"}, values {"-s": "name"}; values
+    in multi collect into lists. Returns (positional, options)."""
+    pos, opt = [], {}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in flags:
+            opt[flags[a]] = True
+        elif a in values:
+            if i + 1 >= len(argv):
+                sys.exit(f"issuer: {a} needs a value")
+            i += 1
+            name = values[a]
+            if name in multi:
+                opt.setdefault(name, []).append(argv[i])
+            else:
+                opt[name] = argv[i]
+        elif a.startswith("-") and a != "-" and not re.fullmatch(r"-\d+", a):
+            sys.exit(f"issuer: unknown option {a}; see issuer --help")
+        else:
+            pos.append(a)
+        i += 1
+    return pos, opt
+
+def text_arg(v):
+    return sys.stdin.read() if v == "-" else v
+
+FIELD_VALUES = {"-s": "status", "--status": "status", "-p": "priority", "--priority": "priority", "-a": "assignee",
+                "--assignee": "assignee", "-d": "description", "--description": "description", "-t": "title",
+                "--title": "title", "-l": "labels", "--label": "labels", "--parent": "parent",
+                "--blocked-by": "blocked_by", "-e": "estimate", "--estimate": "estimate", "-P": "project",
+                "--project": "project"}
+FIELD_FLAGS = {"--todo": "todo", "--triage": "triage", "--backlog": "backlog", "--delegate": "delegate",
+               "--no-delegate": "no_delegate", "--me": "me"}
+
+def fields(opt):
+    """Issue fields from options, shared by new and set."""
+    f = {}
+    for st in ("todo", "triage", "backlog"):
+        if opt.get(st):
+            f["status"] = st
+    if "status" in opt:
+        f["status"] = opt["status"].lower().replace("-", "_").replace(" ", "_")
+    if "priority" in opt:
+        f["priority"] = prio(opt["priority"])
+    if opt.get("me"):
+        f["assignee"] = api("GET", "/me")["email"]
+    if "assignee" in opt:
+        a = opt["assignee"]
+        f["assignee"] = "" if a == "none" else api("GET", "/me")["email"] if a == "me" else a
+    if opt.get("delegate"):
+        f["delegate"] = True
+    if opt.get("no_delegate"):
+        f["delegate"] = False
+    if "description" in opt:
+        f["description"] = text_arg(opt["description"])
+    if "title" in opt:
+        f["title"] = opt["title"]
+    if "parent" in opt:
+        f["parent"] = "" if opt["parent"] == "none" else opt["parent"]
+    if "estimate" in opt:
+        f["estimate"] = int(opt["estimate"])
+    return f
+
+def skill_install():
+    with urllib.request.urlopen(URL + "/skill/SKILL.md", timeout=30) as r:
+        body = r.read()
+    d = Path.home() / ".claude" / "skills" / "issuer"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "SKILL.md").write_bytes(body)
+    print(f"Installed {d / 'SKILL.md'}")
+
+def main(argv):
+    global JSON
+    if "--json" in argv:
+        JSON = True
+        argv = [a for a in argv if a != "--json"]
+    if argv and argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip()); return
+    cmd = argv[0] if argv and not argv[0].startswith("-") else "list"
+    rest = argv[1:] if argv and not argv[0].startswith("-") else argv
+
+    if cmd == "version":
+        print(VERSION)
+    elif cmd == "login":
+        login(); print("Signed in as " + api("GET", "/me")["email"])
+    elif cmd == "logout":
+        logout(); print("Signed out.")
+    elif cmd == "auth-status":
+        print(auth_status())
+    elif cmd == "whoami":
+        out(api("GET", "/me"))
+    elif cmd == "skill-install":
+        skill_install()
+    elif cmd == "projects":
+        ps = api("GET", "/projects")
+        if JSON:
+            return out(ps)
+        for p in ps:
+            print(f"{p['key']:<9} {p['name']}  ({p['open']} open)  {', '.join(p['repos'])}")
+        if not ps:
+            print('No projects yet. Create one: issuer mkproject KEY "Name"')
+    elif cmd == "project":
+        pos, opt = parse(rest, {}, {"-P": "project"})
+        print(project(opt))
+    elif cmd == "mkproject":
+        pos, opt = parse(rest, {"--no-link": "nolink"}, {})
+        if len(pos) < 2:
+            sys.exit('usage: issuer mkproject KEY "Name" ["Description"]')
+        remote = "" if opt.get("nolink") else git("remote", "get-url", "origin")
+        p = api("POST", "/projects", {"key": pos[0], "name": pos[1], "description": pos[2] if len(pos) > 2 else "",
+                                      "repos": [remote] if remote else []})
+        print(f"Created {p['key']}: {URL}/p/{p['key']}" + (f"\nLinked {', '.join(p['repos'])}" if p["repos"] else ""))
+    elif cmd == "link":
+        if len(rest) != 1:
+            sys.exit("usage: issuer link KEY   (run inside the repository)")
+        remote = git("remote", "get-url", "origin")
+        if not remote:
+            sys.exit("issuer: this directory has no git remote 'origin' to link")
+        p = api("PATCH", f"/projects/{rest[0].upper()}", {"add_repo": remote})
+        print(f"{p['key']} now covers: {', '.join(p['repos'])}")
+    elif cmd == "list":
+        pos, opt = parse(rest, {"--backlog": "backlog", "--all": "all", "--mine": "mine", "--triage": "triage",
+                                "--delegated": "delegated", "--everywhere": "everywhere"},
+                         {"-q": "q", "--label": "label", "-l": "label", "-P": "project", "--project": "project",
+                          "-s": "status", "--status": "status"})
+        q = {}
+        if not opt.get("everywhere") and not (opt.get("mine") and "project" not in opt and not git("remote", "get-url", "origin")):
+            q["project"] = project(opt)
+        if opt.get("backlog"):
+            q["status"] = "backlog,triage"
+        elif opt.get("triage"):
+            q["status"] = "triage"
+        elif opt.get("all"):
+            q["all"] = "1"
+        elif "status" in opt:
+            q["status"] = opt["status"]
+        elif "q" not in opt:
+            q["status"] = "open"
+        if opt.get("mine"):
+            q["assignee"] = "me"
+        if opt.get("delegated"):
+            q["delegate"] = "1"
+        for k in ("q", "label"):
+            if k in opt:
+                q[k] = opt[k]
+        is_ = api("GET", "/issues?" + urllib.parse.urlencode(q))
+        if JSON:
+            return out(is_)
+        for i in is_:
+            print(line(i))
+        if not is_:
+            print("No issues match." + ("" if opt.get("backlog") or opt.get("all") or "q" in opt else
+                                        " (Showing Todo, In Progress and In Review; try --backlog or --all.)"))
+    elif cmd == "show":
+        if len(rest) != 1:
+            sys.exit("usage: issuer show ID")
+        show(api("GET", f"/issues/{rest[0]}/"))
+    elif cmd == "new":
+        pos, opt = parse(rest, FIELD_FLAGS, FIELD_VALUES, multi=("labels", "blocked_by"))
+        if len(pos) != 1:
+            sys.exit('usage: issuer new "Title" [-d "Description"] [--todo] [--delegate] [-p high] ...')
+        body = {"project": project(opt), "title": pos[0], "labels": opt.get("labels", []),
+                "blocked_by": opt.get("blocked_by", []), **fields(opt)}
+        i = api("POST", "/issues", body)
+        if JSON:
+            return out(i)
+        print(f"{i['key']}  [{i['status']}]  {URL}/issue/{i['key']}")
+    elif cmd == "set":
+        pos, opt = parse(rest, FIELD_FLAGS, FIELD_VALUES, multi=("labels", "blocked_by"))
+        if len(pos) != 1:
+            sys.exit("usage: issuer set ID [-s STATUS] [-p PRIORITY] [-a EMAIL] ...")
+        f = fields(opt)
+        if opt.get("labels"):
+            f["add_labels"] = opt["labels"]
+        if f:
+            api("PATCH", f"/issues/{pos[0]}/", f)
+        for b in opt.get("blocked_by", []):
+            api("POST", f"/issues/{pos[0]}/blocks", {"blocked_by": b})
+        show(api("GET", f"/issues/{pos[0]}/")) if JSON else print(line(api("GET", f"/issues/{pos[0]}/")))
+    elif cmd == "comment":
+        if len(rest) != 2:
+            sys.exit('usage: issuer comment ID "Text"   ("-" reads standard input)')
+        api("POST", f"/issues/{rest[0]}/comments", {"body": text_arg(rest[1])})
+        print(f"Comment added to {rest[0].upper()}.")
+    elif cmd == "link-commit":
+        if not 1 <= len(rest) <= 2:
+            sys.exit("usage: issuer link-commit ID [SHA]")
+        sha = rest[1] if len(rest) == 2 else git("rev-parse", "HEAD")
+        if not sha:
+            sys.exit("issuer: no commit; pass a SHA")
+        api("POST", f"/issues/{rest[0]}/links", {"kind": "commit", "ref": sha, "title": git("log", "-1", "--format=%s", sha)})
+        print(f"Linked commit {sha[:10]} to {rest[0].upper()}.")
+    elif cmd == "link-pr":
+        if len(rest) != 2:
+            sys.exit("usage: issuer link-pr ID URL")
+        api("POST", f"/issues/{rest[0]}/links", {"kind": "pr", "ref": rest[1]})
+        print(f"Linked {rest[1]} to {rest[0].upper()}.")
+    elif cmd == "next":
+        pos, opt = parse(rest, {"--peek": "peek"}, {"-P": "project", "--project": "project"})
+        i = api("POST", "/next", {"project": project(opt), "claim": not opt.get("peek"), "session": session_label(),
+                                  "branch": git("branch", "--show-current")}, ok404=True)
+        if not i:
+            sys.exit("Nothing is ready: no delegated, unclaimed, unblocked issue in Todo.")
+        if not JSON:
+            print(("Next (not claimed):" if opt.get("peek") else f"Claimed for {i['claimed_by']}:") + "\n")
+        show(api("GET", f"/issues/{i['key']}/"))
+    elif cmd == "start":
+        pos, opt = parse(rest, {"--force": "force"}, {})
+        if len(pos) != 1:
+            sys.exit("usage: issuer start ID [--force]")
+        i = api("POST", f"/issues/{pos[0]}/claim", {"session": session_label(), "branch": git("branch", "--show-current"),
+                                                    "force": bool(opt.get("force"))})
+        if not JSON:
+            print(f"Claimed for {i['claimed_by']}:\n")
+        show(api("GET", f"/issues/{i['key']}/"))
+    elif cmd == "done":
+        pos, opt = parse(rest, {"--review": "review", "--no-commit": "nocommit"}, {"--pr": "pr"})
+        if len(pos) != 2 or not pos[1].strip():
+            sys.exit('usage: issuer done ID "what changed and how it was checked" [--review] [--pr URL]')
+        key = pos[0]
+        api("GET", f"/issues/{key}/")
+        sha = "" if opt.get("nocommit") else git("rev-parse", "HEAD")
+        if sha:
+            api("POST", f"/issues/{key}/links", {"kind": "commit", "ref": sha, "title": git("log", "-1", "--format=%s")})
+        if "pr" in opt:
+            api("POST", f"/issues/{key}/links", {"kind": "pr", "ref": opt["pr"]})
+        api("POST", f"/issues/{key}/comments", {"body": text_arg(pos[1])})
+        i = api("PATCH", f"/issues/{key}/", {"status": "in_review" if opt.get("review") else "done"})
+        print(f"{i['key']} is now {i['status']}." + (f" Linked commit {sha[:10]}." if sha else ""))
+    elif cmd == "release":
+        pos, opt = parse(rest, {}, {"-s": "status", "--status": "status"})
+        if not 1 <= len(pos) <= 2:
+            sys.exit('usage: issuer release ID ["where you got to"] [-s STATUS]')
+        if len(pos) == 2:
+            api("POST", f"/issues/{pos[0]}/comments", {"body": text_arg(pos[1])})
+        i = api("POST", f"/issues/{pos[0]}/release", {"status": opt.get("status", "")})
+        print(f"{i['key']} released; now {i['status']}.")
+    else:
+        sys.exit(f"issuer: unknown command {cmd}; see issuer --help")
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except BrokenPipeError:
+        pass

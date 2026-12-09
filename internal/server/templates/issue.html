@@ -1,0 +1,80 @@
+{{define "content"}}
+{{$i := .I}}
+<header class="bar">
+  <a class="crumb" href="/p/{{$i.Project}}" id="back"><span class="pkey">{{$i.Project}}</span> {{.Project.Name}}</a>
+  <span class="muted">›</span>
+  {{if $i.Parent}}<a class="crumb" href="/issue/{{$i.Parent}}">{{$i.Parent}}</a><span class="muted">›</span>{{end}}
+  <span class="key">{{$i.Key}}</span>
+  <span class="grow"></span>
+  <button class="btn ghost" data-action="copy" data-copy="{{$i.Key}}" title="Copy the issue id">Copy id</button>
+  {{if not .Editing}}<a class="btn ghost" href="?edit=1" id="edit-link">Edit <kbd>E</kbd></a>{{end}}
+</header>
+<div class="issuepage issue" data-key="{{$i.Key}}" data-status="{{$i.Status}}" data-project="{{$i.Project}}" data-delegate="{{$i.Delegate}}" data-single="1">
+<article>
+  {{if .Editing}}
+  <form method="post" action="/issue/{{$i.Key}}/edit" class="editform">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input name="title" value="{{$i.Title}}" required maxlength="300" class="titleinput" autofocus>
+    <textarea name="description" rows="18" placeholder="Markdown">{{$i.Description}}</textarea>
+    <div class="actions"><a class="btn ghost" href="/issue/{{$i.Key}}">Cancel</a><button class="btn">Save</button></div>
+  </form>
+  {{else}}
+  <h1 class="issuetitle">{{$i.Title}}</h1>
+  {{if $i.ClaimedBy}}<p class="claimbar">● A session is working on this: <b>{{$i.ClaimedBy}}</b>{{with $i.ClaimedAt}}, since {{ago .}}{{end}}{{if $i.Branch}}, on branch <code>{{$i.Branch}}</code>{{end}}. <button class="link" data-action="release">Release</button></p>{{end}}
+  {{if $i.BlockedBy}}<p class="blockbar">Blocked by {{range $n, $b := $i.BlockedBy}}{{if $n}}, {{end}}<a href="/issue/{{$b}}">{{$b}}</a>{{end}}</p>{{end}}
+  <div class="md">{{if $i.Description}}{{md $i.Description}}{{else}}<p class="muted">No description. <a href="?edit=1">Add one</a>, so a session with no other context could do the work.</p>{{end}}</div>
+  {{end}}
+
+  {{if $i.Subs}}
+  <h3>Sub-issues <span class="n">{{$i.ChildDone}}/{{$i.Children}}</span></h3>
+  <ul class="issues compact">
+  {{range $i.Subs}}<li class="issue" data-key="{{.Key}}" data-status="{{.Status}}"><span class="st st-{{.Status}}" title="{{.StatusName}}"></span><span class="key">{{.Key}}</span><a class="title" href="/issue/{{.Key}}">{{.Title}}</a></li>{{end}}
+  </ul>
+  {{end}}
+
+  {{if $i.Links}}
+  <h3>Work</h3>
+  <ul class="links">
+  {{range $i.Links}}<li><span class="kind">{{.Kind}}</span> {{if isURL .Ref}}<a href="{{.Ref}}" rel="noopener noreferrer" target="_blank">{{.Ref}}</a>{{else}}<code>{{shortRef .}}</code>{{end}} {{.Title}}</li>{{end}}
+  </ul>
+  {{end}}
+
+  <h3>Activity</h3>
+  <ol class="timeline">
+  {{range .Timeline}}
+    {{with .Comment}}
+    <li class="comment{{if eq .Actor "agent"}} agent{{end}}">
+      <div class="who"><span class="avatar">{{initials .Author}}</span> <b>{{.Author}}</b> <span class="viatag">{{via .Actor .Client}}</span> <span class="muted" title="{{datetime .CreatedAt}}">{{ago .CreatedAt}}</span></div>
+      <div class="md">{{md .Body}}</div>
+    </li>
+    {{end}}
+    {{with .Change}}
+    <li class="change"><span class="dot"></span><span><b>{{.Author}}</b> <span class="viatag">{{via .Actor .Client}}</span> {{activity .}} <span class="muted" title="{{datetime .CreatedAt}}">· {{ago .CreatedAt}}</span></span></li>
+    {{end}}
+  {{end}}
+  </ol>
+  <form method="post" action="/issue/{{$i.Key}}/comment" class="commentform" id="end">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <textarea name="body" rows="3" placeholder="Leave a comment. Markdown; ⌘↵ to send." required></textarea>
+    <div class="actions"><button class="btn">Comment</button></div>
+  </form>
+</article>
+<aside class="props">
+  <label>Status<select data-field="status">{{range statuses}}<option value="{{.}}"{{if eq . $i.Status}} selected{{end}}>{{statusName .}}</option>{{end}}</select></label>
+  <label>Priority<select data-field="priority">{{range prios}}<option value="{{.}}"{{if eq . $i.Priority}} selected{{end}}>{{prioName .}}</option>{{end}}</select></label>
+  <label>Assignee<select data-field="assignee" data-value="{{$i.Assignee}}"><option value="">Unassigned</option></select></label>
+  <label class="check" title="A Claude Code session may pick this up with next_issue once it is in Todo"><input type="checkbox" data-field="delegate"{{if $i.Delegate}} checked{{end}}> Delegate to Claude Code</label>
+  <label>Estimate<input data-field="estimate" type="number" min="0" max="100" value="{{with $i.Estimate}}{{.}}{{end}}" placeholder="points"></label>
+  <label>Labels<input data-field="labels" value="{{join $i.Labels ", "}}" placeholder="comma separated"></label>
+  <label>Parent<input data-field="parent" value="{{$i.Parent}}" placeholder="e.g. {{$i.Project}}-1"></label>
+  <label>Blocked by<input data-field="blocked_by" data-value="{{join $i.BlockedBy ", "}}" value="{{join $i.BlockedBy ", "}}" placeholder="issue ids"></label>
+  {{if $i.Blocks}}<p class="small">Blocks {{range $n, $b := $i.Blocks}}{{if $n}}, {{end}}<a href="/issue/{{$b}}">{{$b}}</a>{{end}}</p>{{end}}
+  {{if $i.Branch}}<p class="small">Branch <code>{{$i.Branch}}</code></p>{{end}}
+  <p class="muted small">Created {{date $i.CreatedAt}} by {{$i.CreatedBy}} {{via $i.CreatedActor $i.CreatedClient}}</p>
+  {{with $i.StartedAt}}<p class="muted small">Started {{date .}}</p>{{end}}
+  {{with $i.CompletedAt}}<p class="muted small">Closed {{date .}}</p>{{end}}
+  <p class="muted small">Hand it to a session:</p>
+  <pre class="small copyable" data-action="copy" data-copy="Work on {{$i.Key}} from issuer" title="Click to copy">Work on {{$i.Key}} from issuer</pre>
+</aside>
+</div>
+{{end}}

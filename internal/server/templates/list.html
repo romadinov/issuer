@@ -1,0 +1,46 @@
+{{define "content"}}
+<header class="bar">
+  <h1>{{if .Project}}<span class="pkey">{{.Project.Key}}</span> {{.Project.Name}}{{else}}{{.Heading}}{{end}}</h1>
+  {{if .Project}}
+  <nav class="tabs">
+    <a href="/p/{{.Project.Key}}"{{if eq .View "active"}} class="on"{{end}}>Active</a>
+    <a href="/p/{{.Project.Key}}/backlog"{{if eq .View "backlog"}} class="on"{{end}}>Backlog</a>
+    <a href="/p/{{.Project.Key}}/board">Board</a>
+    <a href="/p/{{.Project.Key}}/all"{{if eq .View "all"}} class="on"{{end}}>All</a>
+  </nav>
+  {{end}}
+  <span class="grow"></span>
+  {{if .Label}}<a class="chip" href="{{.Path}}" title="Remove the filter">#{{.Label}} ✕</a>{{end}}
+  <span class="muted small">{{.Count}} issue{{if ne .Count 1}}s{{end}}</span>
+</header>
+{{with .Hint}}<p class="hint">{{.}}</p>{{end}}
+{{if .Project}}{{if not .Project.Repos}}<p class="hint">No repository is linked to this project yet, so Claude Code sessions cannot find it from their working directory. <a href="/projects">Add its git remote</a>, or run <code>issuer link</code> in the repository.</p>{{end}}{{end}}
+{{range .Groups}}
+<section class="group" data-status="{{.Status}}">
+  <h2><span class="st st-{{.Status}}"></span>{{.Name}} <span class="n">{{len .Issues}}</span></h2>
+  <ul class="issues">
+  {{range .Issues}}
+    <li class="issue" data-key="{{.Key}}" data-status="{{.Status}}" data-project="{{.Project}}" data-delegate="{{.Delegate}}" draggable="true" tabindex="-1">
+      <span class="prio p{{.Priority}}" title="{{.PriorityName}}"></span>
+      <span class="key">{{.Key}}</span>
+      <span class="st st-{{.Status}}" title="{{.StatusName}}"></span>
+      <a class="title" href="/issue/{{.Key}}">{{.Title}}</a>
+      {{if .Children}}<span class="sub" title="Sub-issues done">{{.ChildDone}}/{{.Children}}</span>{{end}}
+      {{if .BlockedBy}}<span class="blocked" title="Blocked by {{join .BlockedBy ", "}}">blocked</span>{{end}}
+      <span class="grow"></span>
+      {{range .Labels}}<a class="label {{labelClass .}}" href="?label={{.}}">{{.}}</a>{{end}}
+      {{if .ClaimedBy}}<span class="claim" title="A session is working on this since {{with .ClaimedAt}}{{datetime .}}{{end}}">● {{.ClaimedBy}}</span>
+      {{else if .Delegate}}<span class="deleg" title="A Claude Code session may pick this up">✳ Claude</span>{{end}}
+      {{if .Assignee}}<span class="avatar" title="{{.Assignee}}">{{initials .Assignee}}</span>{{else}}<span class="avatar none" title="Unassigned"></span>{{end}}
+      <span class="when" title="Updated {{datetime .UpdatedAt}}">{{ago .UpdatedAt}}</span>
+    </li>
+  {{end}}
+  </ul>
+</section>
+{{else}}
+<div class="empty">
+  <p>Nothing here.</p>
+  <p class="muted">Press <kbd>C</kbd> to file an issue{{if .Project}}, or ask a Claude Code session working in this project's repository to file one{{end}}.</p>
+</div>
+{{end}}
+{{end}}

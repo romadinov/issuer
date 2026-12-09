@@ -1,0 +1,50 @@
+{{define "content"}}
+<header class="bar"><h1>Access tokens</h1></header>
+<div class="narrow">
+<section class="card">
+<h2>Connect Claude Code</h2>
+<p>Run once on your machine. The first time Claude Code uses the tracker it opens your browser to sign in with your company account.</p>
+<pre>claude mcp add --transport http --scope user issuer {{.BaseURL}}/mcp</pre>
+<p class="muted">Then, in Claude Code, run <code>/mcp</code> and choose <b>issuer → Authenticate</b> if it doesn't prompt you. Claude Code can then read, file and work issues as you; every change it makes is recorded on the issue as “via” that client.</p>
+</section>
+
+{{with .NewToken}}
+<section class="card ok">
+<h2>Your new token “{{$.NewName}}”</h2>
+<p>Copy it now; it won't be shown again.</p>
+<pre class="secret">{{.}}</pre>
+<pre>curl -H "Authorization: Bearer $ISSUER_TOKEN" "{{$.BaseURL}}/api/v1/issues?status=open"</pre>
+</section>
+{{end}}
+
+<section class="card">
+<h2>Personal API tokens</h2>
+<p class="muted">For scripts, hooks and CI (set <code>ISSUER_TOKEN</code> for the CLI). Treat them like passwords.</p>
+<form method="post" action="/access/tokens" class="row">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label class="grow">Name<input name="name" placeholder="e.g. laptop sync" required></label>
+  <label>Access<select name="scope"><option value="write">read + write</option><option value="read">read only</option></select></label>
+  <label>Expires in<select name="days"><option>30</option><option selected>90</option><option>365</option></select> days</label>
+  <button class="btn">Create token</button>
+</form>
+</section>
+
+<section class="card">
+<h2>Active tokens and connected clients</h2>
+{{if .Tokens}}
+<table class="history"><thead><tr><th>Name</th><th>Kind</th><th>Access</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead><tbody>
+{{range .Tokens}}
+<tr><td>{{if .Name}}{{.Name}}{{else}}{{.ClientName}}{{end}}</td>
+<td>{{if eq .Kind "pat"}}API token{{else}}MCP client{{end}}</td><td>{{.Scope}}</td>
+<td>{{date .CreatedAt}}</td><td>{{with .LastUsedAt}}{{date .}}{{end}}</td><td>{{with .ExpiresAt}}{{date .}}{{end}}</td>
+<td><form method="post" action="/access/revoke" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="link">Revoke</button></form></td></tr>
+{{end}}</tbody></table>
+{{else}}<p class="muted">None yet.</p>{{end}}
+</section>
+
+<section class="card">
+<h2>REST API</h2>
+<p class="muted">Base <code>{{.BaseURL}}/api/v1</code> — <code>GET /projects</code> (<code>?repo=</code> resolves a git remote), <code>POST /projects</code>, <code>GET /issues?project=&amp;status=&amp;assignee=&amp;label=&amp;q=</code>, <code>POST /issues</code>, <code>GET</code> and <code>PATCH /issues/{id}</code>, <code>POST /issues/{id}/comments</code>, <code>/links</code>, <code>/claim</code>, <code>/release</code>, <code>/move</code>, <code>/blocks</code>, and <code>POST /next</code>.</p>
+</section>
+</div>
+{{end}}

@@ -1,0 +1,34 @@
+{{define "content"}}
+<header class="bar">
+  <h1><span class="pkey">{{.Project.Key}}</span> {{.Project.Name}}</h1>
+  <nav class="tabs">
+    <a href="/p/{{.Project.Key}}">Active</a>
+    <a href="/p/{{.Project.Key}}/backlog">Backlog</a>
+    <a href="/p/{{.Project.Key}}/board" class="on">Board</a>
+    <a href="/p/{{.Project.Key}}/all">All</a>
+  </nav>
+  <span class="grow"></span>
+  <span class="muted small">Done shows the last 14 days</span>
+</header>
+<div class="board">
+{{range .Groups}}
+  <section class="col" data-status="{{.Status}}">
+    <h2><span class="st st-{{.Status}}"></span>{{.Name}} <span class="n">{{len .Issues}}</span></h2>
+    <ul class="cards">
+    {{range .Issues}}
+      <li class="issue card" data-key="{{.Key}}" data-status="{{.Status}}" data-project="{{.Project}}" data-delegate="{{.Delegate}}" draggable="true" tabindex="-1">
+        <div class="cardtop"><span class="key">{{.Key}}</span><span class="grow"></span>{{if .Assignee}}<span class="avatar" title="{{.Assignee}}">{{initials .Assignee}}</span>{{end}}</div>
+        <a class="title" href="/issue/{{.Key}}">{{.Title}}</a>
+        <div class="cardmeta">
+          <span class="prio p{{.Priority}}" title="{{.PriorityName}}"></span>
+          {{if .BlockedBy}}<span class="blocked">blocked</span>{{end}}
+          {{range .Labels}}<span class="label {{labelClass .}}">{{.}}</span>{{end}}
+          {{if .ClaimedBy}}<span class="claim" title="A session is working on this">● {{.ClaimedBy}}</span>{{else if .Delegate}}<span class="deleg">✳ Claude</span>{{end}}
+        </div>
+      </li>
+    {{end}}
+    </ul>
+  </section>
+{{end}}
+</div>
+{{end}}

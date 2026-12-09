@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · issuer</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body{{if .Bare}} class="bare"{{end}}>
+{{if and .Me (not .Bare)}}
+<aside class="side">
+  <a class="brand" href="/my">issuer</a>
+  <button class="newbtn" data-action="new" title="New issue (C)">New issue <kbd>C</kbd></button>
+  <button class="findbtn" data-action="palette" title="Search and commands (⌘K or /)">Search… <kbd>⌘K</kbd></button>
+  <nav>
+    <a href="/my"{{if eq .Path "/my"}} class="on"{{end}}>My issues <span class="n">{{.MineCount}}</span></a>
+    <a href="/triage"{{if eq .Path "/triage"}} class="on"{{end}}>Triage <span class="n{{if .TriageCount}} hot{{end}}">{{.TriageCount}}</span></a>
+  </nav>
+  <h3>Projects</h3>
+  <nav>
+    {{range .Projects}}<a href="/p/{{.Key}}"{{if $.Project}}{{if eq $.Project.Key .Key}} class="on"{{end}}{{end}}><span class="pkey">{{.Key}}</span> {{.Name}} <span class="n">{{.Open}}</span></a>
+    {{else}}<a href="/projects" class="muted">Create the first project</a>{{end}}
+  </nav>
+  <div class="grow"></div>
+  <nav class="foot">
+    <a href="/projects"{{if eq .Path "/projects"}} class="on"{{end}}>Projects</a>
+    <a href="/install"{{if eq .Path "/install"}} class="on"{{end}}>Connect Claude Code</a>
+    <a href="/access"{{if eq .Path "/access"}} class="on"{{end}}>Access tokens</a>
+    <button class="link" data-action="help">Keyboard shortcuts <kbd>?</kbd></button>
+    <form action="/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="link" title="{{.Me.Email}}">Sign out</button></form>
+  </nav>
+</aside>
+{{end}}
+<main>
+{{template "content" .}}
+</main>
+{{if and .Me (not .Bare)}}
+<dialog id="palette" class="palette"><input id="palette-q" placeholder="Type a command or search issues…" autocomplete="off" aria-label="Command or search"><ul id="palette-list"></ul></dialog>
+<dialog id="menu" class="palette"><input id="menu-q" autocomplete="off" aria-label="Filter"><ul id="menu-list"></ul></dialog>
+<dialog id="new" class="modal">
+  <form id="new-form">
+    <div class="row"><select name="project" aria-label="Project">{{range .Projects}}<option value="{{.Key}}"{{if $.Project}}{{if eq $.Project.Key .Key}} selected{{end}}{{end}}>{{.Key}} · {{.Name}}</option>{{end}}</select><span class="muted">New issue</span></div>
+    <input name="title" placeholder="Issue title" required maxlength="300" autocomplete="off">
+    <textarea name="description" rows="7" placeholder="What is wrong or wanted, where, and what done looks like. Markdown."></textarea>
+    <div class="row">
+      <select name="status" aria-label="Status">{{range statuses}}<option value="{{.}}"{{if eq . "backlog"}} selected{{end}}>{{statusName .}}</option>{{end}}</select>
+      <select name="priority" aria-label="Priority">{{range prios}}<option value="{{.}}">{{prioName .}}</option>{{end}}</select>
+      <select name="assignee" aria-label="Assignee"><option value="">Unassigned</option></select>
+      <label class="check" title="A Claude Code session may pick this up"><input type="checkbox" name="delegate"> Delegate to Claude Code</label>
+    </div>
+    <input name="labels" placeholder="Labels, comma separated" autocomplete="off">
+    <p class="err" id="new-err" hidden></p>
+    <div class="actions"><span class="muted small">⌘↵ to create</span><button type="button" class="btn ghost" data-action="close">Cancel</button><button class="btn">Create issue</button></div>
+  </form>
+</dialog>
+<dialog id="help" class="modal">
+  <h2>Keyboard shortcuts</h2>
+  <table class="keys">
+    <tr><td><kbd>C</kbd></td><td>New issue</td><td><kbd>⌘K</kbd> <kbd>/</kbd></td><td>Search and commands</td></tr>
+    <tr><td><kbd>J</kbd> <kbd>K</kbd></td><td>Next, previous issue</td><td><kbd>↵</kbd></td><td>Open issue</td></tr>
+    <tr><td><kbd>S</kbd></td><td>Set status</td><td><kbd>P</kbd></td><td>Set priority</td></tr>
+    <tr><td><kbd>A</kbd></td><td>Assign</td><td><kbd>I</kbd></td><td>Assign to me</td></tr>
+    <tr><td><kbd>D</kbd></td><td>Delegate to Claude Code, or undo</td><td><kbd>L</kbd></td><td>Add a label</td></tr>
+    <tr><td><kbd>G</kbd> <kbd>M</kbd></td><td>My issues</td><td><kbd>G</kbd> <kbd>T</kbd></td><td>Triage</td></tr>
+    <tr><td><kbd>G</kbd> <kbd>B</kbd></td><td>Project backlog</td><td><kbd>G</kbd> <kbd>O</kbd></td><td>Project board</td></tr>
+    <tr><td><kbd>E</kbd></td><td>Edit the open issue</td><td><kbd>Esc</kbd></td><td>Close, or go back to the list</td></tr>
+  </table>
+  <p class="muted small">Drag a row onto another to reorder the backlog; drag a card between board columns to change its status.</p>
+  <div class="actions"><button type="button" class="btn" data-action="close">Close</button></div>
+</dialog>
+<script type="application/json" id="boot">{{json .Boot}}</script>
+<script src="/static/app.js" defer></script>
+{{end}}
+</body>
+</html>

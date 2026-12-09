@@ -1,0 +1,36 @@
+{{define "content"}}
+<header class="bar"><h1>Connect Claude Code</h1></header>
+<div class="narrow">
+<section class="card">
+<h2>1. The MCP server</h2>
+<p>Gives every Claude Code session the tracker's tools: find the project for the repository it is in, list and file issues, take the next one, comment, and finish with a summary and commits.</p>
+<pre class="copyable" data-action="copy" title="Click to copy">claude mcp add --transport http --scope user issuer {{.BaseURL}}/mcp</pre>
+<p class="muted">Then in Claude Code run <code>/mcp</code>, choose <b>issuer</b> and Authenticate. It signs in as you; what a session does is marked “via” that client on the issue.</p>
+</section>
+<section class="card">
+<h2>2. The CLI and the skill</h2>
+<pre class="copyable" data-action="copy" title="Click to copy">curl -fsSL {{.BaseURL}}/install.sh | sh</pre>
+<pre>issuer login            # company sign-in in your browser
+issuer skill-install    # teaches Claude Code how to work with the tracker</pre>
+<p class="muted">One Python 3 file in <code>~/.local/bin</code>, no dependencies. Read it first: <a href="/install.sh">install.sh</a>, <a href="/cli/issuer">issuer</a>, <a href="/skill/SKILL.md">SKILL.md</a>.</p>
+</section>
+<section class="card">
+<h2>3. Link a repository</h2>
+<p>In the repository, once:</p>
+<pre>issuer link KEY         # this repository belongs to project KEY</pre>
+<p class="muted">From then on every command run there, and every Claude Code session started there, knows its project.</p>
+</section>
+<section class="card">
+<h2>Day to day</h2>
+<pre>issuer                         # this project's active issues
+issuer new "Title" [-d "…"] [--todo] [--delegate] [-p high]
+issuer show ISS-12
+issuer next                    # claim the next delegated Todo issue
+issuer start ISS-12            # claim a named one
+issuer comment ISS-12 "…"
+issuer done ISS-12 "what changed and how it was checked"
+issuer --help</pre>
+<p>Or just tell Claude Code: <i>“work on the next issue”</i>, <i>“file an issue for that”</i>, <i>“what's in the backlog?”</i>.</p>
+</section>
+</div>
+{{end}}

@@ -1,0 +1,29 @@
+{{define "content"}}
+<header class="bar"><h1>Projects</h1></header>
+<div class="narrow">
+<section class="card">
+<h2>New project</h2>
+<form method="post" action="/projects">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="row">
+    <label class="keyfield">Key<input name="key" placeholder="ISS" required pattern="[A-Za-z][A-Za-z0-9]{1,7}" maxlength="8" autocomplete="off"></label>
+    <label class="grow">Name<input name="name" placeholder="Issuer" required autocomplete="off"></label>
+  </div>
+  <label>Description<input name="description" autocomplete="off"></label>
+  <label>Git repositories <span class="muted">(remote URLs, one per line; this is how a Claude Code session finds its project)</span><textarea name="repos" rows="2" placeholder="git@github.com:org/repo.git"></textarea></label>
+  <div class="actions"><button class="btn">Create project</button></div>
+</form>
+</section>
+{{range .All}}
+<section class="card{{if .Archived}} archived{{end}}">
+<h2><a href="/p/{{.Key}}"><span class="pkey">{{.Key}}</span> {{.Name}}</a> <span class="muted small">{{.Open}} open{{if .Archived}} · archived{{end}}</span></h2>
+<form method="post" action="/projects/{{.Key}}">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <div class="row"><label class="grow">Name<input name="name" value="{{.Name}}" required></label><label class="grow">Description<input name="description" value="{{.Description}}"></label></div>
+  <label>Git repositories<textarea name="repos" rows="2" placeholder="git@github.com:org/repo.git">{{join .Repos "\n"}}</textarea></label>
+  <div class="actions"><label class="check"><input type="checkbox" name="archived" value="1"{{if .Archived}} checked{{end}}> Archived</label><button class="btn ghost">Save</button></div>
+</form>
+</section>
+{{end}}
+</div>
+{{end}}

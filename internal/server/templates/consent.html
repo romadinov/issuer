@@ -1,0 +1,20 @@
+{{define "content"}}
+<section class="card consent">
+<h1>Connect {{.Client.ClientName}}?</h1>
+<p><b>{{.Client.ClientName}}</b> wants to use the issue tracker as <b>{{.Email}}</b>.</p>
+<ul>
+  <li>Read projects, issues and comments</li>
+  {{if ne .Scope "read"}}<li>File, change and work issues in your name (marked “via {{.Client.ClientName}}”)</li>{{end}}
+</ul>
+<p class="muted small">After you allow it, your browser returns to <code>{{.RedirectHost}}</code>. Only continue if you started this from Claude Code or another tool you trust. You can disconnect it any time on the Access page.</p>
+<form method="post" action="/oauth/authorize">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="request" value="{{.Request}}">
+  {{if ne .Scope "read"}}<label class="check"><input type="checkbox" name="readonly" value="1"> Read only</label>{{end}}
+  <div class="actions">
+    <button class="btn" name="decision" value="allow">Allow</button>
+    <button class="link" name="decision" value="deny">Deny</button>
+  </div>
+</form>
+</section>
+{{end}}
