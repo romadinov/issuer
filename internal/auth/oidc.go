@@ -24,6 +24,9 @@ type OIDCOptions struct {
 	AllowedDomains []string
 	Codec          *SessionCodec
 	Secure         bool
+	// Connection, when set (OIDC_CONNECTION, e.g. "google-oauth2"), skips
+	// Auth0's chooser and goes straight to that identity provider.
+	Connection string
 	// OnSignIn records the user (and may refuse them).
 	OnSignIn func(ctx context.Context, email, name string) error
 }
@@ -71,7 +74,11 @@ func (h *OIDCHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: "iss_oidc", Value: val, Path: "/", HttpOnly: true,
 		Secure: h.opts.Secure, SameSite: http.SameSiteLaxMode, MaxAge: 600})
-	http.Redirect(w, r, h.oauth.AuthCodeURL(st.State, oidc.Nonce(st.Nonce)), http.StatusFound)
+	params := []oauth2.AuthCodeOption{oidc.Nonce(st.Nonce)}
+	if h.opts.Connection != "" {
+		params = append(params, oauth2.SetAuthURLParam("connection", h.opts.Connection))
+	}
+	http.Redirect(w, r, h.oauth.AuthCodeURL(st.State, params...), http.StatusFound)
 }
 
 func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {

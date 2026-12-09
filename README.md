@@ -32,6 +32,7 @@ No JavaScript build: templates, CSS and one script are embedded in the binary.
 | `BASE_URL` | public URL, e.g. `https://issuer.mb.mesangebleue.io` |
 | `SESSION_KEY` | base64 of 32 random bytes |
 | `AUTH0_DOMAIN`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Auth0 application; its allowed callback is `BASE_URL/callback` |
+| `OIDC_CONNECTION` | Optional. `google-oauth2` sends sign-in straight to Google, skipping Auth0's chooser |
 | `ALLOWED_DOMAINS` | email domains that may sign in (default `ideahelix.com`) |
 | `ADMIN_EMAILS` | comma-separated |
 | `DEV_LOGIN` | local development only: sign every browser in as this email. Refused unless `BASE_URL` is localhost |

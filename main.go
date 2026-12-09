@@ -87,7 +87,7 @@ func run() error {
 		signIn, err = auth.NewOIDCHandler(ctx, auth.OIDCOptions{
 			Domain: os.Getenv("AUTH0_DOMAIN"), ClientID: os.Getenv("OIDC_CLIENT_ID"),
 			ClientSecret: os.Getenv("OIDC_CLIENT_SECRET"), BaseURL: baseURL, AllowedDomains: domains,
-			Codec: codec, Secure: secure, OnSignIn: onSignIn,
+			Codec: codec, Secure: secure, OnSignIn: onSignIn, Connection: os.Getenv("OIDC_CONNECTION"),
 		})
 	}
 	if err != nil {
