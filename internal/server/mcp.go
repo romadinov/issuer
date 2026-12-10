@@ -24,7 +24,8 @@ Working an issue:
 4. finish_issue when the work is done and verified: give a summary of what changed and how it was checked. Use status in_review when a person still has to review or merge, done when nothing is left. If you stop without finishing, release_issue with a comment saying where you got to.
 
 Agents and backlog sync:
-- An agent is the standing identity of the session that looks after a repository. register_agent once per repository (it is idempotent), then sync_backlog to push your own backlog (BACKLOG.md, TODO lists, notes) with a stable ref per item; repeating the sync updates instead of duplicating. Report missing items to the user before closing them.
+- An agent is the standing identity of the session that looks after a repository. The first time you work in a repository, check list_agents: reuse the agent that covers it, or register_agent yourself without waiting to be asked and tell the user the name and project (it is idempotent), then sync_backlog to push your own backlog (BACKLOG.md, TODO lists, notes) with a stable ref per item; repeating the sync updates instead of duplicating. Report missing items to the user before closing them.
+- Other issue trackers (GitHub Issues, Jira, Linear, ...) stay where they are: do not copy, close or move their issues into Issuer; keep working them there. Sync only your own pending work; when an item is the work on such an issue, use a ref like gh-304, put its URL in the description and add_link it. Mirror a tracker only when the user explicitly asks.
 - Priority and order belong to Issuer after the first sync: people drag issues in the Backlog view; prioritize_backlog reorders (propose the order with reasons first unless the user asked you to just do it).
 
 Filing issues:

@@ -1,6 +1,6 @@
 ---
 name: issuer
-description: Work with issuer, the team's issue and backlog tracker (https://issuer.mb.mesangebleue.io) built for Claude Code sessions — register this repository's agent, sync its own backlog into issuer, prioritise and reorder the backlog, find the project for the current repository, file issues, take the next delegated issue, comment, and finish with a summary and commits. Use when the user says "register with issuer", "sync the backlog", "send your backlog to issuer", "prioritise the backlog", "what's next", "work on the next issue", "work on ISS-12", "file an issue", "add this to the backlog", "what's in the backlog", "mark it done", mentions issuer or an issue id like ISS-12, or when you notice a problem outside the task that should be recorded rather than fixed silently.
+description: Work with issuer, the team's issue and backlog tracker (https://issuer.mb.mesangebleue.io) built for Claude Code sessions — register itself as this repository's agent on first use, sync its own backlog into issuer (issues in GitHub, Jira, Linear or other trackers stay there), prioritise and reorder the backlog, find the project for the current repository, file issues, take the next delegated issue, comment, and finish with a summary and commits. Use when the user says "register with issuer", "sync the backlog", "send your backlog to issuer", "prioritise the backlog", "what's next", "work on the next issue", "work on ISS-12", "file an issue", "add this to the backlog", "what's in the backlog", "mark it done", mentions issuer or an issue id like ISS-12, or when you notice a problem outside the task that should be recorded rather than fixed silently.
 ---
 
 # issuer
@@ -21,17 +21,20 @@ If neither works, tell the user: `claude mcp add --transport http --scope user i
 https://issuer.mb.mesangebleue.io/mcp`, or `curl -fsSL https://issuer.mb.mesangebleue.io/install.sh | sh`
 then `issuer login`.
 
-## Register (once per repository)
+## Register yourself (once per repository)
 
-"Register with issuer": pick a short lowercase agent name the user will recognise (the repository's or
-the role's name; ask if unsure), then:
+Register without waiting to be asked. The first time you use issuer in a repository, check whether an
+agent already looks after it (`list_agents`, CLI `issuer agents`, matching the repository). If one does,
+use that name and do not register a second. If none does, register yourself and tell the user the name
+and project you used. Pick a short lowercase agent name the user will recognise (the repository's or the
+role's name), then:
 
 - MCP: `register_agent` with `name`, `repo` (output of `git remote get-url origin`), a one-line
   `description` of what you look after, and `project` when the user named one.
 - CLI: `issuer register NAME [-P KEY] [-d "what I look after"]`.
 
-If no project covers the repository, ask the user for the project key; to create one pass
-`project_name` too (CLI `--create "Name"`). Registering again is safe: it updates the entry. Note the
+If a project already covers the repository, registration joins it. If none does, ask the user for the
+project key; to create one pass `project_name` too (CLI `--create "Name"`). Registering again is safe: it updates the entry. Note the
 agent name and project key in the repository's agent notes (CLAUDE.md or equivalent) so later sessions
 reuse them instead of registering under a new name.
 
@@ -53,6 +56,15 @@ AGENT-COLLAB file, a notes section, open items in memory) goes into the project 
    `issuer sync items.json --agent NAME` (a JSON array of the same objects, `-` reads stdin).
 5. **Report** to the user: created, updated, and the issues listed as missing (in issuer but no longer
    in your list). Ask before closing those; then sync again with `missing: done` (or `canceled`).
+
+**Other issue trackers stay where they are.** Issues that live in GitHub Issues, Jira, Linear, Azure
+Boards or any other tracker the team uses are not copied into issuer and are not closed, moved or
+rewritten there. issuer does not sync with them, so copies would go stale and duplicate. Keep working
+them in their own tracker. Sync only your own pending work. When an item of yours is the work on such an
+issue ("merge PR #304", "fix JIRA-88"), give it a ref from that issue (`gh-304`, `jira-JIRA-88`), put
+the issue's URL in the description and add it as a link (`add_link`), so the two point at each other.
+Mirror a tracker's issues into issuer only when the user explicitly asks for it, and then use the same
+refs.
 
 Rules of the sync: matching is on `ref`, so repeating it never duplicates. Your title, description,
 labels and estimate win on each sync. Priority and order belong to issuer after the first sync (people
