@@ -73,8 +73,11 @@
   const menu = $('#menu'), menuQ = $('#menu-q'), menuList = $('#menu-list');
   let menuItems = [], menuIdx = 0, menuPick = null, menuFree = null;
   function drawMenu() {
-    const q = menuQ.value.trim().toLowerCase();
-    const shown = menuItems.filter((it) => !q || it.label.toLowerCase().includes(q));
+    let q = menuQ.value.trim().toLowerCase();
+    // Items marked neg (hide a tag) show only when the query starts with "-".
+    const neg = q.startsWith('-');
+    if (neg && menuItems.some((it) => it.neg)) q = q.slice(1);
+    const shown = menuItems.filter((it) => (menuItems.some((x) => x.neg) ? !!it.neg === neg : true) && (!q || (it.match || it.label).toLowerCase().includes(q)));
     if (menuFree && q && !shown.some((it) => it.label.toLowerCase() === q)) shown.push({ label: menuFree(menuQ.value.trim()), value: menuQ.value.trim(), free: true });
     menuIdx = Math.max(0, Math.min(menuIdx, shown.length - 1));
     menuList.replaceChildren(...shown.map((it, i) => {
@@ -111,12 +114,65 @@
     assign(row) {
       pick('Assign to…', [{ label: 'Unassigned', value: '' }].concat(boot.users.map((u) => ({ label: userLabel(u), value: u.email }))), (v) => change(row.dataset.key, { assignee: v }));
     },
+    // Toggle a tag on the issue: ✓ marks the ones it has.
     label(row) {
-      api('GET', '/labels').then((ls) => pick('Add a label…', ls.map((l) => ({ label: l, value: l })), (v) => change(row.dataset.key, { add_labels: [v] }), (t) => 'Create label “' + t + '”'));
+      const has = (row.dataset.labels || '').split(',').filter(Boolean);
+      projectTags(row.dataset.project).then((ls) => {
+        const names = ls.map((l) => l.name);
+        has.forEach((h) => { if (!names.includes(h)) names.unshift(h); });
+        const items = names.map((n) => ({ label: (has.includes(n) ? '✓ ' : '   ') + n, match: n, value: n }));
+        pick('Add or remove a tag…', items,
+          (v) => change(row.dataset.key, has.includes(v) ? { remove_labels: [v] } : { add_labels: [v] }),
+          (t) => 'Create tag “' + t.toLowerCase() + '”');
+      }).catch((err) => toast(err.message, true));
     },
     me(row) { change(row.dataset.key, { assignee: boot.me }); },
     delegate(row) { change(row.dataset.key, { delegate: row.dataset.delegate !== 'true' }); },
   };
+
+  // ---- tags ----
+  // Tag colours come from data-tc (the CSP does not allow style attributes).
+  for (const el of $$('[data-tc]')) {
+    if (/^#[0-9a-f]{6}$/.test(el.dataset.tc)) { el.style.setProperty('--tc', el.dataset.tc); el.classList.add('tc'); }
+  }
+  function projectTags(key) {
+    return api('GET', key ? '/projects/' + encodeURIComponent(key) + '/labels' : '/labels')
+      .then((ls) => ls.map((l) => (typeof l === 'string' ? { name: l, open: '' } : l)));
+  }
+  // The current URL with tag t in list ("tag", "not") or out of both ("").
+  function tagURL(t, list) {
+    const u = new URL(location.href), q = u.searchParams;
+    for (const l of q.getAll('label')) q.append('tag', l);
+    q.delete('label');
+    for (const k of ['tag', 'not']) {
+      const keep = q.getAll(k).filter((v) => v !== t);
+      q.delete(k);
+      keep.forEach((v) => q.append(k, v));
+    }
+    if (list) q.append(list, t);
+    if (q.getAll('tag').length < 2) q.delete('any');
+    return u.pathname + (q.toString() ? '?' + q : '');
+  }
+  function tagFilter() {
+    const m = location.pathname.match(/^\/p\/([^/]+)/);
+    projectTags(m && m[1]).then((ls) => {
+      const items = ls.map((l) => ({ label: l.name + (l.open !== '' ? '  ·  ' + l.open : ''), match: l.name, value: l.name }))
+        .concat(ls.map((l) => ({ label: 'Hide ' + l.name, match: l.name, value: '-' + l.name, neg: true })));
+      pick('Filter by tag… (-tag hides one)', items, (v) => {
+        location.href = v.startsWith('-') ? tagURL(v.slice(1), 'not') : tagURL(v, 'tag');
+      });
+    }).catch((err) => toast(err.message, true));
+  }
+  // ⌥-click on a tag in a list hides that tag instead of filtering on it.
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest && e.target.closest('.issue a.label');
+    if (a && e.altKey) { e.preventDefault(); location.href = tagURL(a.textContent.trim(), 'not'); }
+  }, true);
+  // Forms that ask before they submit.
+  document.addEventListener('submit', (e) => {
+    const f = e.target.closest('form[data-confirm]');
+    if (f && !window.confirm(f.dataset.confirm)) e.preventDefault();
+  });
 
   // ---- command palette ----
   const pal = $('#palette'), palQ = $('#palette-q'), palList = $('#palette-list');
@@ -305,6 +361,12 @@
     else if (a === 'close') b.closest('dialog').close();
     else if (a === 'copy') {
       try { await navigator.clipboard.writeText(b.dataset.copy || b.textContent.trim()); toast('Copied'); } catch (err) { toast('Could not copy', true); }
+    } else if (a === 'tagfilter') {
+      tagFilter();
+    } else if (a === 'tag') {
+      if (single()) actions.label(single());
+    } else if (a === 'untag') {
+      if (single()) change(single().dataset.key, { remove_labels: [b.dataset.tag] });
     } else if (a === 'delete') {
       if (single()) askDelete(single());
     } else if (a === 'release') {
@@ -356,6 +418,7 @@
       case 'i': need(actions.me); break;
       case 'd': need(actions.delegate); break;
       case 'l': need(actions.label); break;
+      case 't': if ($('.tagbar')) { e.preventDefault(); tagFilter(); } break;
       case 'Backspace': case 'Delete': need(askDelete); break;
       case 'e': { const l = $('#edit-link'); if (l) { e.preventDefault(); location.href = l.href; } break; }
       case 'Escape': { const b = $('#back'); if (b) location.href = b.href; break; }

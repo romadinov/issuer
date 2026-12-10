@@ -1,0 +1,50 @@
+{{define "content"}}
+<header class="bar">
+  <h1><span class="pkey">{{.Project.Key}}</span> {{.Project.Name}}</h1>
+  <nav class="tabs">
+    <a href="/p/{{.Project.Key}}">Active</a>
+    <a href="/p/{{.Project.Key}}/backlog">Backlog</a>
+    <a href="/p/{{.Project.Key}}/board">Board</a>
+    <a href="/p/{{.Project.Key}}/all">All</a>
+    <a href="/p/{{.Project.Key}}/tags" class="on">Tags</a>
+  </nav>
+  <span class="grow"></span>
+  <span class="muted small">{{len .Labels}} tag{{if ne (len .Labels) 1}}s{{end}}</span>
+</header>
+{{with .Msg}}<p class="hint">{{.}}</p>{{end}}
+<p class="hint">Rename a tag by typing a new name; type an existing tag to merge the two (severity:low into low). The old name keeps pointing at the new one, so an agent that still syncs it lands on the new name.</p>
+{{if .Labels}}
+<table class="tagtable">
+  <thead><tr><th>Tag</th><th class="num">Open</th><th class="num">All</th><th>Colour</th><th>Rename or merge into</th><th></th></tr></thead>
+  <tbody>
+  {{range .Labels}}
+  <tr>
+    <td><a class="label {{labelClass .Name}}" data-tc="{{colorStyle .Color}}" href="/p/{{$.Project.Key}}/all?tag={{.Name}}">{{.Name}}</a>{{with .Aliases}}<div class="muted small">was {{join . ", "}}</div>{{end}}</td>
+    <td class="num">{{.Open}}</td>
+    <td class="num">{{.Total}}</td>
+    <td>
+      <form method="post" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="name" value="{{.Name}}">
+        <input type="color" name="color" value="{{if .Color}}{{.Color}}{{else}}#8a8f98{{end}}" aria-label="Colour of {{.Name}}">
+        <button class="btn ghost small" name="op" value="color">Set</button>{{if .Color}}<button class="btn ghost small" name="op" value="nocolor">None</button>{{end}}
+      </form>
+    </td>
+    <td>
+      <form method="post" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="name" value="{{.Name}}">
+        <input name="to" list="taglist" placeholder="new name or tag" maxlength="40" autocomplete="off" aria-label="Rename {{.Name}}">
+        <button class="btn ghost small" name="op" value="rename">Rename</button>
+      </form>
+    </td>
+    <td>
+      <form method="post" class="inline" data-confirm="Remove the tag {{.Name}} from {{.Total}} issue(s)? The issues stay."><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="name" value="{{.Name}}">
+        <button class="btn ghost small danger" name="op" value="delete" title="Remove this tag from every issue">Remove</button>
+      </form>
+    </td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+<datalist id="taglist">{{range .Labels}}<option value="{{.Name}}">{{end}}</datalist>
+{{else}}
+<div class="empty"><p>No tags in this project yet.</p><p class="muted">Add one to an issue with <kbd>L</kbd>, or let an agent's sync bring its labels.</p></div>
+{{end}}
+{{end}}

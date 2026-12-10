@@ -11,7 +11,7 @@ after a repository (for example `mesangebleue` for the platform repository). Two
 same sign-in:
 
 - **MCP tools** (server `issuer`): `register_agent`, `list_agents`, `sync_backlog`,
-  `prioritize_backlog`, `delete_issue`, `list_deleted`, `find_project`, `list_issues`, `get_issue`, `create_issue`, `update_issue`,
+  `prioritize_backlog`, `list_labels`, `rename_label`, `delete_issue`, `list_deleted`, `find_project`, `list_issues`, `get_issue`, `create_issue`, `update_issue`,
   `next_issue`, `claim_issue`, `add_comment`, `add_link`, `finish_issue`, `release_issue`. Prefer these
   when they are connected.
 - **CLI** `issuer`, when the MCP server is not connected. It finds the project from the git remote of
@@ -54,7 +54,7 @@ AGENT-COLLAB file, a notes section, open items in memory) goes into the project 
 3. **Map the fields**: `title` (the outcome or defect), `description` (Markdown, enough for a session
    with no other context: where, what, what done looks like), `status` (`backlog` by default, `todo`
    when ready to start, `triage` when unconfirmed, `done`/`canceled` for closed items), `priority`
-   (1 urgent, 2 high, 3 medium, 4 low), `labels`, and `delegate: true` only when the user agreed a
+   (1 urgent, 2 high, 3 medium, 4 low), `labels` (tags: the source's own labels, lowercase), and `delegate: true` only when the user agreed a
    session may pick it up.
 4. **Send it**: MCP `sync_backlog` with `project`, `agent` and `items`; CLI
    `issuer sync items.json --agent NAME` (a JSON array of the same objects, `-` reads stdin).
@@ -74,8 +74,10 @@ the issue's URL in the description and add it as a link (`add_link`), so the two
 Mirror a tracker's issues into issuer only when the user explicitly asks for it, and then use the same
 refs.
 
-Rules of the sync: matching is on `ref`, so repeating it never duplicates. Your title, description,
-labels and estimate win on each sync. Priority and order belong to issuer after the first sync (people
+Rules of the sync: matching is on `ref`, so repeating it never duplicates. Your title, description and
+estimate win on each sync. Tags merge: the ones you send are added, the ones you sent before and have
+dropped are removed, and tags people added in issuer stay. A tag people renamed or merged keeps mapping
+from the old name, so keep sending what your source says. Priority and order belong to issuer after the first sync (people
 reprioritise there); overwrite them only when the user says so (`take_priority`, CLI
 `--take-priority`). Work in progress is never pulled back, only closed. After the first sync, prefer
 issuer as the backlog: file new items there instead of in the local list, or keep both and re-sync.
@@ -89,6 +91,17 @@ abandoned work is closed with `done` or `canceled`, which keeps the record; dele
 should never have been there (duplicates, tasks for a person, noise). To remove your own items in bulk,
 drop them from your list and sync with `missing: delete` (CLI `--missing delete`), again only when the
 user asked. A deleted id is not reused and its ref is not created again by a sync.
+
+## Tags
+
+Tags are called labels in the API. `list_issues` filters with `labels` (all of them), `any_labels` (at
+least one) and `exclude_labels` (none of them); CLI `--label`, `--any-label`, `--no-label`, each
+repeatable. Add or remove tags without touching the others with `update_issue` `add_labels` /
+`remove_labels` (CLI `issuer tag ISS-12 +security -cost`). `list_labels` (CLI `issuer labels`) lists a
+project's tags with counts; check it before inventing a new tag, and reuse the existing spelling.
+Renaming and merging (`rename_label`, CLI `issuer label-rename FROM TO`) changes every issue, so do it
+only when the user asks. People filter the web views by tag (T, or click a tag; ⌥-click hides it) and
+manage names and colours on the project's Tags page.
 
 ## Prioritise
 

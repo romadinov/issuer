@@ -10,7 +10,7 @@
   {{if not .Editing}}<a class="btn ghost" href="?edit=1" id="edit-link">Edit <kbd>E</kbd></a>
   <button class="btn ghost danger" data-action="delete" title="Delete this issue">Delete</button>{{end}}
 </header>
-<div class="issuepage issue" data-key="{{$i.Key}}" data-status="{{$i.Status}}" data-project="{{$i.Project}}" data-delegate="{{$i.Delegate}}" data-ref="{{$i.ExternalRef}}" data-single="1">
+<div class="issuepage issue" data-labels="{{join $i.Labels ","}}" data-key="{{$i.Key}}" data-status="{{$i.Status}}" data-project="{{$i.Project}}" data-delegate="{{$i.Delegate}}" data-ref="{{$i.ExternalRef}}" data-single="1">
 <article>
   {{if .Editing}}
   <form method="post" action="/issue/{{$i.Key}}/edit" class="editform">
@@ -66,7 +66,9 @@
   <label>Assignee<select data-field="assignee" data-value="{{$i.Assignee}}"><option value="">Unassigned</option></select></label>
   <label class="check" title="A Claude Code session may pick this up with next_issue once it is in Todo"><input type="checkbox" data-field="delegate"{{if $i.Delegate}} checked{{end}}> Delegate to Claude Code</label>
   <label>Estimate<input data-field="estimate" type="number" min="0" max="100" value="{{with $i.Estimate}}{{.}}{{end}}" placeholder="points"></label>
-  <label>Labels<input data-field="labels" value="{{join $i.Labels ", "}}" placeholder="comma separated"></label>
+  <div class="tagfield"><span class="flabel">Tags</span>
+    <div class="tags">{{range $i.Labels}}<span class="label {{labelClass .}}" data-tc="{{tagStyle $.Colors $i.Project .}}"><a href="/p/{{$i.Project}}/all?tag={{.}}" title="All issues tagged {{.}}">{{.}}</a><button class="untag" data-action="untag" data-tag="{{.}}" title="Remove {{.}}" aria-label="Remove {{.}}">×</button></span>{{end}}<button class="btn ghost small" data-action="tag" title="Add or remove tags (L)">+ Tag</button></div>
+  </div>
   <label>Parent<input data-field="parent" value="{{$i.Parent}}" placeholder="e.g. {{$i.Project}}-1"></label>
   <label>Blocked by<input data-field="blocked_by" data-value="{{join $i.BlockedBy ", "}}" value="{{join $i.BlockedBy ", "}}" placeholder="issue ids"></label>
   {{if $i.Blocks}}<p class="small">Blocks {{range $n, $b := $i.Blocks}}{{if $n}}, {{end}}<a href="/issue/{{$b}}">{{$b}}</a>{{end}}</p>{{end}}

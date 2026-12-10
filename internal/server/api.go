@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -109,6 +110,57 @@ func (s *Server) apiRoutes(r chi.Router) {
 			return
 		}
 		writeJSON(w, 200, ls)
+	})
+
+	// Tags of a project with open/total counts, colours and aliases.
+	r.Get("/projects/{key}/labels", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := s.st.GetProject(r.Context(), chi.URLParam(r, "key")); err != nil {
+			storeErr(w, err)
+			return
+		}
+		ls, err := s.st.ListLabels(r.Context(), chi.URLParam(r, "key"))
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		writeJSON(w, 200, ls)
+	})
+	// {"from": "severity:low", "to": "low"}: rename, or merge when "to" exists.
+	r.Post("/projects/{key}/labels/rename", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ From, To string }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if strings.TrimSpace(in.To) == "" {
+			apiErr(w, 400, "to is required; DELETE /projects/{key}/labels/{name} removes a tag")
+			return
+		}
+		n, err := s.st.RenameLabel(r.Context(), chi.URLParam(r, "key"), in.From, in.To, actor(me(r)))
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"changed": n})
+	})
+	// {"color": "#c4314b"} or "" to clear.
+	r.Patch("/projects/{key}/labels/{name}", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Color string }
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if err := s.st.SetLabelColor(r.Context(), chi.URLParam(r, "key"), pathParam(r, "name"), in.Color); err != nil {
+			storeErr(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+	})
+	r.Delete("/projects/{key}/labels/{name}", func(w http.ResponseWriter, r *http.Request) {
+		n, err := s.st.RenameLabel(r.Context(), chi.URLParam(r, "key"), pathParam(r, "name"), "", actor(me(r)))
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"changed": n})
 	})
 
 	r.Get("/projects", func(w http.ResponseWriter, r *http.Request) {
@@ -396,10 +448,36 @@ func (s *Server) next(r *http.Request, project string, claim bool, session, bran
 	}
 }
 
+// pathParam is a URL parameter with any percent-encoding undone.
+func pathParam(r *http.Request, name string) string {
+	v := chi.URLParam(r, name)
+	if u, err := url.PathUnescape(v); err == nil {
+		return u
+	}
+	return v
+}
+
+// multi collects repeated and comma-separated query values.
+func multi(q url.Values, names ...string) []string {
+	var out []string
+	for _, n := range names {
+		for _, v := range q[n] {
+			for _, x := range strings.Split(v, ",") {
+				if x = strings.TrimSpace(x); x != "" {
+					out = append(out, x)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func filterFromQuery(r *http.Request) store.Filter {
 	q := r.URL.Query()
-	f := store.Filter{Project: q.Get("project"), Assignee: q.Get("assignee"), Label: q.Get("label"),
-		Parent: q.Get("parent"), Query: q.Get("q"), All: q.Get("all") == "1", Unclaimed: q.Get("unclaimed") == "1",
+	f := store.Filter{Project: q.Get("project"), Assignee: q.Get("assignee"),
+		Labels: multi(q, "label", "labels"), AnyLabels: multi(q, "any_label", "any_labels"),
+		NotLabels: multi(q, "exclude_label", "exclude_labels", "not_label"),
+		Parent:    q.Get("parent"), Query: q.Get("q"), All: q.Get("all") == "1", Unclaimed: q.Get("unclaimed") == "1",
 		Agent: q.Get("agent")}
 	if f.Assignee == "me" {
 		f.Assignee = me(r).Email

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -142,6 +143,9 @@ func activityText(a store.Activity) string {
 		}
 		return "marked it blocked by " + a.New
 	}
+	if a.Field == "labels" {
+		a.Field = "tags"
+	}
 	switch {
 	case a.New == "":
 		return "cleared " + a.Field + " (was " + a.Old + ")"
@@ -171,6 +175,34 @@ var funcs = template.FuncMap{
 		return "lc" + strconv.Itoa(int(h.Sum32()%8))
 	},
 	"join": strings.Join,
+	// Tag filter links: each returns "?query" for the current filter F
+	// with one change.
+	"tagAdd":  func(f url.Values, t string) string { return tagQuery(f, t, "tag") },
+	"tagNot":  func(f url.Values, t string) string { return tagQuery(f, t, "not") },
+	"tagDel":  func(f url.Values, t string) string { return tagQuery(f, t, "") },
+	"tagMode": func(f url.Values) string { return toggleAny(f) },
+	"tagClear": func(f url.Values) string {
+		g := cloneValues(f)
+		g.Del("tag")
+		g.Del("not")
+		g.Del("any")
+		return "?" + g.Encode()
+	},
+	// Colours go in data-tc and app.js applies them: the CSP blocks style
+	// attributes.
+	"colorStyle": func(c string) string {
+		if hexColor.MatchString(c) {
+			return c
+		}
+		return ""
+	},
+	// tagStyle colours a chip when its project gives the tag a colour.
+	"tagStyle": func(colors map[string]string, project, tag string) string {
+		if c, ok := colors[project+"/"+tag]; ok && hexColor.MatchString(c) {
+			return c
+		}
+		return ""
+	},
 	"shortRef": func(l store.Link) string {
 		if l.Kind == "commit" && len(l.Ref) > 10 && !strings.Contains(l.Ref, "/") {
 			return l.Ref[:10]
@@ -245,6 +277,8 @@ func (s *Server) uiRoutes(r chi.Router) {
 	r.Get("/triage", s.uiList("triage"))
 	r.Get("/search", s.uiList("search"))
 	r.Get("/p/{key}", s.uiList("active"))
+	r.Get("/p/{key}/tags", s.uiTags)
+	r.Post("/p/{key}/tags", s.uiTagsPost)
 	r.Get("/p/{key}/{view}", s.uiList(""))
 	r.Get("/issue/{key}", s.uiIssue)
 	r.Post("/issue/{key}/edit", s.uiEditIssue)
@@ -308,7 +342,21 @@ func (s *Server) uiList(fixed string) http.HandlerFunc {
 			view = chi.URLParam(r, "view")
 		}
 		q := r.URL.Query()
-		f := store.Filter{Label: q.Get("label"), Assignee: q.Get("assignee"), Agent: q.Get("agent")}
+		// Tag filter: tag (all of them, or any with any=1), not (none of them).
+		// label= is the old single-tag form.
+		if q.Has("label") {
+			for _, l := range q["label"] {
+				q.Add("tag", l)
+			}
+			q.Del("label")
+		}
+		f := store.Filter{Assignee: q.Get("assignee"), Agent: q.Get("agent"), NotLabels: multi(q, "not")}
+		tags := multi(q, "tag")
+		if q.Get("any") == "1" && len(tags) > 1 {
+			f.AnyLabels = tags
+		} else {
+			f.Labels = tags
+		}
 		if f.Assignee == "me" {
 			f.Assignee = p.Email
 		}
@@ -316,7 +364,9 @@ func (s *Server) uiList(fixed string) http.HandlerFunc {
 			t := true
 			f.Delegate = &t
 		}
-		data := map[string]any{"View": view, "Label": f.Label, "Query": r.URL.RawQuery}
+		data := map[string]any{"View": view, "Query": r.URL.RawQuery, "F": q,
+			"Tags": tags, "NotTags": f.NotLabels, "AnyMode": q.Get("any") == "1"}
+		data["Colors"], _ = s.st.LabelColors(r.Context())
 		order := listOrder
 		if key := chi.URLParam(r, "key"); key != "" {
 			proj, err := s.st.GetProject(r.Context(), key)
@@ -420,8 +470,9 @@ func (s *Server) uiIssue(w http.ResponseWriter, r *http.Request) {
 			ai++
 		}
 	}
+	colors, _ := s.st.LabelColors(r.Context())
 	s.render(w, r, "issue.html", map[string]any{"Title": d.Key + " " + d.Title, "I": d, "Project": proj,
-		"Timeline": tl, "Editing": r.URL.Query().Get("edit") == "1"})
+		"Timeline": tl, "Editing": r.URL.Query().Get("edit") == "1", "Colors": colors})
 }
 
 func (s *Server) uiEditIssue(w http.ResponseWriter, r *http.Request) {
@@ -529,4 +580,101 @@ func orDash(s string) string {
 		return "an agent"
 	}
 	return s
+}
+
+var hexColor = regexp.MustCompile(`^#[0-9a-f]{6}$`)
+
+func cloneValues(v url.Values) url.Values {
+	out := url.Values{}
+	for k, vs := range v {
+		out[k] = append([]string{}, vs...)
+	}
+	return out
+}
+
+// tagQuery puts tag t in list ("tag" or "not") of the filter, or takes it
+// out of both when list is empty.
+func tagQuery(f url.Values, t, list string) string {
+	g := cloneValues(f)
+	for _, k := range []string{"tag", "not"} {
+		var keep []string
+		for _, v := range multi(g, k) {
+			if v != t {
+				keep = append(keep, v)
+			}
+		}
+		g[k] = keep
+		if len(keep) == 0 {
+			g.Del(k)
+		}
+	}
+	if list != "" {
+		g.Add(list, t)
+	}
+	if len(g["tag"]) < 2 {
+		g.Del("any")
+	}
+	return "?" + g.Encode()
+}
+
+func toggleAny(f url.Values) string {
+	g := cloneValues(f)
+	if g.Get("any") == "1" {
+		g.Del("any")
+	} else {
+		g.Set("any", "1")
+	}
+	return "?" + g.Encode()
+}
+
+func (s *Server) uiTags(w http.ResponseWriter, r *http.Request) {
+	proj, err := s.st.GetProject(r.Context(), chi.URLParam(r, "key"))
+	if err != nil {
+		s.renderError(w, r, 404, "No such project", "There is no project "+strings.ToUpper(chi.URLParam(r, "key"))+".")
+		return
+	}
+	ls, err := s.st.ListLabels(r.Context(), proj.Key)
+	if err != nil {
+		s.renderError(w, r, 500, "Could not list tags", err.Error())
+		return
+	}
+	s.render(w, r, "tags.html", map[string]any{"Title": proj.Name + ": tags", "Project": proj, "Labels": ls,
+		"Msg": r.URL.Query().Get("msg")})
+}
+
+func (s *Server) uiTagsPost(w http.ResponseWriter, r *http.Request) {
+	key := chi.URLParam(r, "key")
+	name := r.FormValue("name")
+	var msg string
+	var err error
+	switch r.FormValue("op") {
+	case "color":
+		err = s.st.SetLabelColor(r.Context(), key, name, r.FormValue("color"))
+	case "nocolor":
+		err = s.st.SetLabelColor(r.Context(), key, name, "")
+	case "rename":
+		to := r.FormValue("to")
+		if strings.TrimSpace(to) == "" {
+			err = errors.New("give the new name, or an existing tag to merge into")
+			break
+		}
+		var n int
+		n, err = s.st.RenameLabel(r.Context(), key, name, to, actor(me(r)))
+		msg = fmt.Sprintf("Renamed %s to %s on %d issues.", name, strings.ToLower(strings.TrimSpace(to)), n)
+	case "delete":
+		var n int
+		n, err = s.st.RenameLabel(r.Context(), key, name, "", actor(me(r)))
+		msg = fmt.Sprintf("Removed %s from %d issues.", name, n)
+	default:
+		err = errors.New("unknown action")
+	}
+	if err != nil {
+		s.renderError(w, r, 400, "Could not change the tag", err.Error())
+		return
+	}
+	u := "/p/" + strings.ToUpper(key) + "/tags"
+	if msg != "" {
+		u += "?msg=" + url.QueryEscape(msg)
+	}
+	http.Redirect(w, r, u, http.StatusSeeOther)
 }

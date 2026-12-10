@@ -49,7 +49,7 @@
       <select name="assignee" aria-label="Assignee"><option value="">Unassigned</option></select>
       <label class="check" title="A Claude Code session may pick this up"><input type="checkbox" name="delegate"> Delegate to Claude Code</label>
     </div>
-    <input name="labels" placeholder="Labels, comma separated" autocomplete="off">
+    <input name="labels" placeholder="Tags, comma separated" autocomplete="off">
     <p class="err" id="new-err" hidden></p>
     <div class="actions"><span class="muted small">⌘↵ to create</span><button type="button" class="btn ghost" data-action="close">Cancel</button><button class="btn">Create issue</button></div>
   </form>
@@ -70,11 +70,11 @@
     <tr><td><kbd>J</kbd> <kbd>K</kbd></td><td>Next, previous issue</td><td><kbd>↵</kbd></td><td>Open issue</td></tr>
     <tr><td><kbd>S</kbd></td><td>Set status</td><td><kbd>P</kbd></td><td>Set priority</td></tr>
     <tr><td><kbd>A</kbd></td><td>Assign</td><td><kbd>I</kbd></td><td>Assign to me</td></tr>
-    <tr><td><kbd>D</kbd></td><td>Delegate to Claude Code, or undo</td><td><kbd>L</kbd></td><td>Add a label</td></tr>
+    <tr><td><kbd>D</kbd></td><td>Delegate to Claude Code, or undo</td><td><kbd>L</kbd></td><td>Add or remove a tag</td></tr>
     <tr><td><kbd>G</kbd> <kbd>M</kbd></td><td>My issues</td><td><kbd>G</kbd> <kbd>T</kbd></td><td>Triage</td></tr>
     <tr><td><kbd>G</kbd> <kbd>B</kbd></td><td>Project backlog</td><td><kbd>G</kbd> <kbd>O</kbd></td><td>Project board</td></tr>
     <tr><td><kbd>E</kbd></td><td>Edit the open issue</td><td><kbd>Esc</kbd></td><td>Close, or go back to the list</td></tr>
-    <tr><td><kbd>⌫</kbd></td><td>Delete the issue (asks first)</td><td></td><td></td></tr>
+    <tr><td><kbd>⌫</kbd></td><td>Delete the issue (asks first)</td><td><kbd>T</kbd></td><td>Filter by tag (type -tag to hide one)</td></tr>
     <tr><td><kbd>⌥</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td><td>Move the issue up or down the backlog</td><td>Drag</td><td>Reorder; drop on the lower half of a row to go after it</td></tr>
   </table>
   <p class="muted small">Drag a row onto another to reorder the backlog; drag a card between board columns to change its status.</p>
@@ -85,3 +85,12 @@
 {{end}}
 </body>
 </html>
+{{define "tagbar"}}
+<div class="tagbar">
+  <button class="btn ghost small" data-action="tagfilter" title="Filter by tag (T)">Tags ▾</button>
+  {{range .Tags}}<span class="fchip"><a href="{{tagNot $.F .}}" title="Click to hide issues tagged {{.}} instead">{{.}}</a><a class="x" href="{{tagDel $.F .}}" title="Remove from the filter">×</a></span>{{end}}
+  {{if gt (len .Tags) 1}}<a class="mode" href="{{tagMode .F}}" title="Switch between all and any">{{if .AnyMode}}any of these{{else}}all of these{{end}}</a>{{end}}
+  {{range .NotTags}}<span class="fchip not"><a href="{{tagAdd $.F .}}" title="Click to show only issues tagged {{.}} instead">−{{.}}</a><a class="x" href="{{tagDel $.F .}}" title="Remove from the filter">×</a></span>{{end}}
+  {{if or .Tags .NotTags}}<a class="clear small" href="{{tagClear .F}}">Clear</a>{{end}}
+</div>
+{{end}}

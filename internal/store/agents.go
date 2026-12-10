@@ -247,7 +247,7 @@ func (s *Store) Sync(ctx context.Context, project string, items []SyncItem, o Sy
 				return res, derr
 			}
 			ni := NewIssue{Project: p.Key, Title: it.Title, Status: it.Status, Labels: it.Labels, Estimate: it.Estimate,
-				Agent: o.Agent, ExternalRef: it.Ref}
+				Agent: o.Agent, ExternalRef: it.Ref, syncedLabels: true}
 			if it.Description != nil {
 				ni.Description = *it.Description
 			}
@@ -281,9 +281,21 @@ func (s *Store) Sync(ctx context.Context, project string, items []SyncItem, o Sy
 		if it.Description != nil && *it.Description != cur.Description {
 			pt.Description, changed = it.Description, true
 		}
-		if it.Labels != nil && strings.Join(cleanLabels(it.Labels), ",") != strings.Join(cur.Labels, ",") {
-			ls := it.Labels
-			pt.Labels, changed = &ls, true
+		if it.Labels != nil {
+			// Merge: the agent's tags win for what it sends, people's tags stay.
+			sent, err := resolveLabels(ctx, s.DB, p.Key, it.Labels)
+			if err != nil {
+				return res, err
+			}
+			var last []string
+			if err := s.DB.QueryRow(ctx, `SELECT synced_labels FROM issues WHERE project_id = $1 AND external_ref = $2`, p.ID, strings.TrimSpace(it.Ref)).Scan(&last); err != nil {
+				return res, err
+			}
+			merged := mergeSynced(cur.Labels, last, sent)
+			if strings.Join(merged, ",") != strings.Join(cur.Labels, ",") || strings.Join(sent, ",") != strings.Join(last, ",") {
+				ls := it.Labels
+				pt.syncLabels, changed = &ls, true
+			}
 		}
 		if it.Estimate != nil && (cur.Estimate == nil || *cur.Estimate != *it.Estimate) {
 			pt.Estimate, changed = it.Estimate, true

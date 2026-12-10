@@ -274,8 +274,11 @@ type Filter struct {
 	All       bool     // include done and canceled when Statuses is empty
 	Assignee  string   // email; "none" for unassigned
 	Delegate  *bool
-	Label     string
-	Parent    string // children of this issue
+	Label     string   // kept for old callers; same as one entry in Labels
+	Labels    []string // has every one of these tags
+	AnyLabels []string // has at least one of these
+	NotLabels []string // has none of these
+	Parent    string   // children of this issue
 	Query     string
 	Unclaimed bool
 	Agent     string // addressed to this registered agent
@@ -306,8 +309,15 @@ func (s *Store) ListIssues(ctx context.Context, f Filter) ([]Issue, error) {
 	if f.Delegate != nil {
 		where = append(where, "i.delegate = "+arg(*f.Delegate))
 	}
-	if f.Label != "" {
-		where = append(where, "i.labels @> ARRAY["+arg(f.Label)+"]::text[]")
+	all := cleanLabels(append(append([]string{}, f.Labels...), f.Label))
+	if len(all) > 0 {
+		where = append(where, "i.labels @> "+arg(all)+"::text[]")
+	}
+	if any := cleanLabels(f.AnyLabels); len(any) > 0 {
+		where = append(where, "i.labels && "+arg(any)+"::text[]")
+	}
+	if not := cleanLabels(f.NotLabels); len(not) > 0 {
+		where = append(where, "NOT (i.labels && "+arg(not)+"::text[])")
 	}
 	if f.Agent != "" {
 		where = append(where, "i.agent = "+arg(strings.ToLower(f.Agent)))
@@ -358,6 +368,8 @@ type NewIssue struct {
 	BlockedBy   []string `json:"blocked_by,omitempty"`
 	Agent       string   `json:"agent,omitempty"`
 	ExternalRef string   `json:"external_ref,omitempty"`
+	// syncedLabels: the tags a sync put on it (set by Sync only).
+	syncedLabels bool
 }
 
 func cleanLabels(in []string) []string {
@@ -406,6 +418,14 @@ func (s *Store) CreateIssue(ctx context.Context, in NewIssue, a Actor) (Issue, e
 		if err != nil {
 			return err
 		}
+		labels, err := resolveLabels(ctx, tx, pkey, in.Labels)
+		if err != nil {
+			return err
+		}
+		synced := []string{}
+		if in.syncedLabels {
+			synced = labels
+		}
 		var parent *int64
 		if in.Parent != "" {
 			id, err := s.issueID(ctx, tx, in.Parent)
@@ -417,14 +437,14 @@ func (s *Store) CreateIssue(ctx context.Context, in NewIssue, a Actor) (Issue, e
 		var id int64
 		err = tx.QueryRow(ctx, `INSERT INTO issues (project_id, number, title, description, status, priority, assignee,
 				delegate, estimate, labels, parent_id, rank, created_by, created_actor, created_client, started_at, completed_at,
-				agent, external_ref)
+				agent, external_ref, synced_labels)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
 				(SELECT coalesce(max(rank), 0) + 1 FROM issues WHERE project_id = $1), $12, $13, $14,
 				CASE WHEN $5 IN ('in_progress','in_review') THEN now() END,
-				CASE WHEN $5 IN ('done','canceled') THEN now() END, $15, $16)
+				CASE WHEN $5 IN ('done','canceled') THEN now() END, $15, $16, $17)
 			RETURNING id`, pid, n, in.Title, in.Description, in.Status, in.Priority, strings.ToLower(strings.TrimSpace(in.Assignee)),
-			in.Delegate, in.Estimate, cleanLabels(in.Labels), parent, a.Email, a.Kind, a.Client,
-			strings.ToLower(strings.TrimSpace(in.Agent)), strings.TrimSpace(in.ExternalRef)).Scan(&id)
+			in.Delegate, in.Estimate, labels, parent, a.Email, a.Kind, a.Client,
+			strings.ToLower(strings.TrimSpace(in.Agent)), strings.TrimSpace(in.ExternalRef), synced).Scan(&id)
 		if isUnique(err) {
 			return fmt.Errorf("%w: an issue in %s already has external_ref %q", ErrExists, pkey, in.ExternalRef)
 		}
@@ -458,18 +478,22 @@ func logActivity(ctx context.Context, tx pgx.Tx, id int64, a Actor, field, old, 
 // Patch changes the fields that are set. Clearing: assignee "", estimate -1,
 // parent "".
 type Patch struct {
-	Title       *string   `json:"title,omitempty"`
-	Description *string   `json:"description,omitempty"`
-	Status      *string   `json:"status,omitempty"`
-	Priority    *int      `json:"priority,omitempty"`
-	Assignee    *string   `json:"assignee,omitempty"`
-	Delegate    *bool     `json:"delegate,omitempty"`
-	Estimate    *int      `json:"estimate,omitempty"`
-	Labels      *[]string `json:"labels,omitempty"`
-	AddLabels   []string  `json:"add_labels,omitempty"`
-	Parent      *string   `json:"parent,omitempty"`
-	Branch      *string   `json:"branch,omitempty"`
-	Agent       *string   `json:"agent,omitempty"`
+	Title        *string   `json:"title,omitempty"`
+	Description  *string   `json:"description,omitempty"`
+	Status       *string   `json:"status,omitempty"`
+	Priority     *int      `json:"priority,omitempty"`
+	Assignee     *string   `json:"assignee,omitempty"`
+	Delegate     *bool     `json:"delegate,omitempty"`
+	Estimate     *int      `json:"estimate,omitempty"`
+	Labels       *[]string `json:"labels,omitempty"`
+	AddLabels    []string  `json:"add_labels,omitempty"`
+	RemoveLabels []string  `json:"remove_labels,omitempty"`
+	// syncLabels: the tags a sync sends; merged with the current ones (see
+	// mergeSynced) and remembered. Set by Sync only.
+	syncLabels *[]string
+	Parent     *string `json:"parent,omitempty"`
+	Branch     *string `json:"branch,omitempty"`
+	Agent      *string `json:"agent,omitempty"`
 }
 
 func (s *Store) UpdateIssue(ctx context.Context, key string, in Patch, a Actor) (Issue, error) {
@@ -562,12 +586,32 @@ func (s *Store) UpdateIssue(ctx context.Context, key string, in Patch, a Actor) 
 				return err
 			}
 		}
-		if in.Labels != nil || len(in.AddLabels) > 0 {
+		if in.Labels != nil || len(in.AddLabels) > 0 || len(in.RemoveLabels) > 0 || in.syncLabels != nil {
 			ls := cur.Labels
 			if in.Labels != nil {
 				ls = *in.Labels
 			}
-			ls = cleanLabels(append(append([]string{}, ls...), in.AddLabels...))
+			ls, err := resolveLabels(ctx, tx, cur.Project, append(append([]string{}, ls...), in.AddLabels...))
+			if err != nil {
+				return err
+			}
+			rm, err := resolveLabels(ctx, tx, cur.Project, in.RemoveLabels)
+			if err != nil {
+				return err
+			}
+			ls = minusLabels(ls, rm)
+			if in.syncLabels != nil {
+				sent, err := resolveLabels(ctx, tx, cur.Project, *in.syncLabels)
+				if err != nil {
+					return err
+				}
+				var last []string
+				if err := tx.QueryRow(ctx, `SELECT synced_labels FROM issues WHERE id = $1`, id).Scan(&last); err != nil {
+					return err
+				}
+				ls = mergeSynced(ls, last, sent)
+				set = append(set, "synced_labels = "+arg(sent))
+			}
 			if err := change("labels", "labels", strings.Join(cur.Labels, ", "), strings.Join(ls, ", "), ls); err != nil {
 				return err
 			}

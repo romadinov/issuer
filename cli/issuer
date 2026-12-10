@@ -17,7 +17,8 @@ the directory you are in (see: issuer link).
   issuer link KEY                                 # this repository belongs to project KEY
   issuer project                                  # which project is this directory?
 
-  issuer [list] [--backlog | --all | --mine | --triage] [-q TEXT] [--label L] [--delegated] [--agent NAME]
+  issuer [list] [--backlog | --all | --mine | --triage] [-q TEXT] [--delegated] [--agent NAME]
+             [--label L]... [--any-label L]... [--no-label L]...   # tags: all of / any of / none of
   issuer show ID
   issuer new "Title" [-d "Description" | -d -] [--todo | --triage | -s STATUS]
              [-p urgent|high|medium|low] [--delegate] [--me | -a EMAIL] [-l LABEL]...
@@ -27,6 +28,10 @@ the directory you are in (see: issuer link).
   issuer comment ID "Text"        # "-" reads standard input
   issuer link-commit ID [SHA]     # default: HEAD of this repository
   issuer link-pr ID URL
+  issuer tag ID +a -b [c]         # add a and c, remove b; other tags stay
+  issuer labels [-P KEY]          # tags with open/total counts (also: issuer tags)
+  issuer label-rename FROM TO     # rename; merges when TO exists. label-color NAME #rrggbb|none
+  issuer label-delete NAME        # remove a tag from every issue (asks first; -y skips)
 
   issuer next [--peek]            # claim the next delegated Todo issue
   issuer start ID [--force]       # claim a named issue (moves it to In Progress)
@@ -50,7 +55,7 @@ import base64, fcntl, hashlib, http.server, json, os, re, secrets, socket, subpr
 import urllib.error, urllib.parse, urllib.request, webbrowser
 from pathlib import Path
 
-VERSION = "1.2"
+VERSION = "1.3"
 URL = os.environ.get("ISSUER_URL", "https://issuer.mb.mesangebleue.io").rstrip("/")
 AUTH = Path.home() / ".claude" / "issuer" / "auth.json"   # client id and expiry only; tokens live in the keychain
 JSON = False
@@ -536,8 +541,10 @@ def main(argv):
     elif cmd == "list":
         pos, opt = parse(rest, {"--backlog": "backlog", "--all": "all", "--mine": "mine", "--triage": "triage",
                                 "--delegated": "delegated", "--everywhere": "everywhere"},
-                         {"-q": "q", "--label": "label", "-l": "label", "-P": "project", "--project": "project",
-                          "-s": "status", "--status": "status", "--agent": "agent"})
+                         {"-q": "q", "--label": "label", "-l": "label", "--tag": "label", "--any-label": "any_label",
+                          "--any-tag": "any_label", "--no-label": "exclude_label", "--no-tag": "exclude_label",
+                          "-P": "project", "--project": "project", "-s": "status", "--status": "status", "--agent": "agent"},
+                         multi=("label", "any_label", "exclude_label"))
         q = {}
         if not opt.get("everywhere") and not (opt.get("mine") and "project" not in opt and not git("remote", "get-url", "origin")):
             q["project"] = project(opt)
@@ -555,10 +562,10 @@ def main(argv):
             q["assignee"] = "me"
         if opt.get("delegated"):
             q["delegate"] = "1"
-        for k in ("q", "label", "agent"):
+        for k in ("q", "label", "any_label", "exclude_label", "agent"):
             if k in opt:
                 q[k] = opt[k]
-        is_ = api("GET", "/issues?" + urllib.parse.urlencode(q))
+        is_ = api("GET", "/issues?" + urllib.parse.urlencode(q, doseq=True))
         if JSON:
             return out(is_)
         for i in is_:
@@ -642,6 +649,53 @@ def main(argv):
         api("POST", f"/issues/{key}/comments", {"body": text_arg(pos[1])})
         i = api("PATCH", f"/issues/{key}/", {"status": "in_review" if opt.get("review") else "done"})
         print(f"{i['key']} is now {i['status']}." + (f" Linked commit {sha[:10]}." if sha else ""))
+    elif cmd == "tag":
+        if len(rest) < 2:
+            sys.exit("usage: issuer tag ID +add -remove [add]...")
+        add = [t[1:] if t.startswith("+") else t for t in rest[1:] if not t.startswith("-")]
+        rm = [t[1:] for t in rest[1:] if t.startswith("-")]
+        i = api("PATCH", f"/issues/{rest[0]}/", {"add_labels": add, "remove_labels": rm})
+        if JSON:
+            return out(i)
+        print(f"{i['key']} tags: " + (", ".join(i["labels"]) or "none"))
+    elif cmd in ("labels", "tags"):
+        pos, opt = parse(rest, {"--everywhere": "everywhere"}, {"-P": "project", "--project": "project"})
+        ls = api("GET", "/labels") if opt.get("everywhere") else api("GET", f"/projects/{project(opt)}/labels")
+        if JSON:
+            return out(ls)
+        for l in ls:
+            if isinstance(l, str):
+                print(l)
+                continue
+            extra = (f"  {l['color']}" if l.get("color") else "") + (f"  (was {', '.join(l['aliases'])})" if l.get("aliases") else "")
+            print(f"{l['name']:<28} {l['open']:>4} open {l['total']:>5} total{extra}")
+        if not ls:
+            print("No tags yet.")
+    elif cmd == "label-rename":
+        pos, opt = parse(rest, {}, {"-P": "project", "--project": "project"})
+        if len(pos) != 2:
+            sys.exit("usage: issuer label-rename FROM TO   (merges when TO is already a tag)")
+        r = api("POST", f"/projects/{project(opt)}/labels/rename", {"from": pos[0], "to": pos[1]})
+        print(f"Renamed {pos[0]} to {pos[1].lower()} on {r['changed']} issues.")
+    elif cmd == "label-color":
+        pos, opt = parse(rest, {}, {"-P": "project", "--project": "project"})
+        if len(pos) != 2:
+            sys.exit("usage: issuer label-color NAME #rrggbb|none")
+        c = "" if pos[1].lower() in ("none", "-", "") else pos[1]
+        api("PATCH", f"/projects/{project(opt)}/labels/{urllib.parse.quote(pos[0], safe='')}", {"color": c})
+        print(f"{pos[0]}: " + (c or "no colour"))
+    elif cmd == "label-delete":
+        pos, opt = parse(rest, {"-y": "yes", "--yes": "yes"}, {"-P": "project", "--project": "project"})
+        if len(pos) != 1:
+            sys.exit("usage: issuer label-delete NAME [-y]")
+        key = project(opt)
+        if not opt.get("yes"):
+            if not sys.stdin.isatty():
+                sys.exit(f"issuer: would remove the tag {pos[0]} from every issue in {key}; add -y to confirm")
+            if input(f"Remove the tag {pos[0]} from every issue in {key}? [y/N] ").strip().lower() not in ("y", "yes"):
+                sys.exit("Not removed.")
+        r = api("DELETE", f"/projects/{key}/labels/{urllib.parse.quote(pos[0], safe='')}")
+        print(f"Removed {pos[0]} from {r['changed']} issues.")
     elif cmd == "delete":
         pos, opt = parse(rest, {"-y": "yes", "--yes": "yes"}, {})
         if not 1 <= len(pos) <= 2:

@@ -98,15 +98,18 @@ type linkRepoIn struct {
 }
 
 type listIn struct {
-	Project   string `json:"project,omitempty" jsonschema:"project key; empty searches every project"`
-	Status    string `json:"status,omitempty" jsonschema:"comma-separated statuses, or open (todo, in_progress, in_review) or active (in_progress, in_review); empty means everything not done or canceled"`
-	Assignee  string `json:"assignee,omitempty" jsonschema:"an email, me, or none"`
-	Delegated *bool  `json:"delegated,omitempty" jsonschema:"true: only issues a Claude Code session may pick up"`
-	Label     string `json:"label,omitempty"`
-	Query     string `json:"query,omitempty" jsonschema:"words to search titles and descriptions for; also finds done issues"`
-	Parent    string `json:"parent,omitempty" jsonschema:"only sub-issues of this issue id"`
-	Agent     string `json:"agent,omitempty" jsonschema:"only issues addressed to this registered agent"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"max results, default 50"`
+	Project   string   `json:"project,omitempty" jsonschema:"project key; empty searches every project"`
+	Status    string   `json:"status,omitempty" jsonschema:"comma-separated statuses, or open (todo, in_progress, in_review) or active (in_progress, in_review); empty means everything not done or canceled"`
+	Assignee  string   `json:"assignee,omitempty" jsonschema:"an email, me, or none"`
+	Delegated *bool    `json:"delegated,omitempty" jsonschema:"true: only issues a Claude Code session may pick up"`
+	Label     string   `json:"label,omitempty" jsonschema:"one tag (same as labels with one entry)"`
+	Labels    []string `json:"labels,omitempty" jsonschema:"tags the issue must all have"`
+	AnyLabels []string `json:"any_labels,omitempty" jsonschema:"tags of which the issue must have at least one"`
+	NotLabels []string `json:"exclude_labels,omitempty" jsonschema:"tags the issue must have none of, e.g. github"`
+	Query     string   `json:"query,omitempty" jsonschema:"words to search titles and descriptions for; also finds done issues"`
+	Parent    string   `json:"parent,omitempty" jsonschema:"only sub-issues of this issue id"`
+	Agent     string   `json:"agent,omitempty" jsonschema:"only issues addressed to this registered agent"`
+	Limit     int      `json:"limit,omitempty" jsonschema:"max results, default 50"`
 }
 
 type idIn struct {
@@ -129,20 +132,21 @@ type createIn struct {
 }
 
 type updateIn struct {
-	ID          string    `json:"id" jsonschema:"issue id, e.g. ISS-12"`
-	Title       *string   `json:"title,omitempty"`
-	Description *string   `json:"description,omitempty" jsonschema:"replaces the whole description"`
-	Status      *string   `json:"status,omitempty"`
-	Priority    *int      `json:"priority,omitempty" jsonschema:"1 urgent, 2 high, 3 medium, 4 low, 0 none"`
-	Assignee    *string   `json:"assignee,omitempty" jsonschema:"email, me, or empty to unassign"`
-	Delegate    *bool     `json:"delegate,omitempty"`
-	Estimate    *int      `json:"estimate,omitempty" jsonschema:"points; -1 clears it"`
-	Labels      *[]string `json:"labels,omitempty" jsonschema:"replaces all labels"`
-	AddLabels   []string  `json:"add_labels,omitempty"`
-	Parent      *string   `json:"parent,omitempty" jsonschema:"issue id, or empty to detach"`
-	BlockedBy   []string  `json:"add_blocked_by,omitempty" jsonschema:"issue ids that must be finished first"`
-	Unblock     []string  `json:"remove_blocked_by,omitempty"`
-	Agent       *string   `json:"agent,omitempty" jsonschema:"registered agent the issue is addressed to; empty clears it"`
+	ID           string    `json:"id" jsonschema:"issue id, e.g. ISS-12"`
+	Title        *string   `json:"title,omitempty"`
+	Description  *string   `json:"description,omitempty" jsonschema:"replaces the whole description"`
+	Status       *string   `json:"status,omitempty"`
+	Priority     *int      `json:"priority,omitempty" jsonschema:"1 urgent, 2 high, 3 medium, 4 low, 0 none"`
+	Assignee     *string   `json:"assignee,omitempty" jsonschema:"email, me, or empty to unassign"`
+	Delegate     *bool     `json:"delegate,omitempty"`
+	Estimate     *int      `json:"estimate,omitempty" jsonschema:"points; -1 clears it"`
+	Labels       *[]string `json:"labels,omitempty" jsonschema:"replaces all tags; prefer add_labels/remove_labels"`
+	AddLabels    []string  `json:"add_labels,omitempty" jsonschema:"tags to add, keeping the others"`
+	RemoveLabels []string  `json:"remove_labels,omitempty" jsonschema:"tags to remove, keeping the others"`
+	Parent       *string   `json:"parent,omitempty" jsonschema:"issue id, or empty to detach"`
+	BlockedBy    []string  `json:"add_blocked_by,omitempty" jsonschema:"issue ids that must be finished first"`
+	Unblock      []string  `json:"remove_blocked_by,omitempty"`
+	Agent        *string   `json:"agent,omitempty" jsonschema:"registered agent the issue is addressed to; empty clears it"`
 }
 
 type registerIn struct {
@@ -396,7 +400,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 		Description: "List or search issues, in backlog order (in progress first, then todo, backlog, triage). One line per issue; use get_issue to read one."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in listIn) (*mcp.CallToolResult, any, error) {
 			f := store.Filter{Project: in.Project, Assignee: meOr(ctx, in.Assignee), Delegate: in.Delegated,
-				Label: in.Label, Query: in.Query, Parent: in.Parent, Limit: in.Limit, Agent: in.Agent}
+				Label: in.Label, Labels: in.Labels, AnyLabels: in.AnyLabels, NotLabels: in.NotLabels, Query: in.Query, Parent: in.Parent, Limit: in.Limit, Agent: in.Agent}
 			if f.Limit <= 0 {
 				f.Limit = 50
 			}
@@ -466,7 +470,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 			}
 			if _, err := s.st.UpdateIssue(ctx, in.ID, store.Patch{Title: in.Title, Description: in.Description, Status: in.Status,
 				Priority: in.Priority, Assignee: in.Assignee, Delegate: in.Delegate, Estimate: in.Estimate, Labels: in.Labels,
-				AddLabels: in.AddLabels, Parent: in.Parent, Agent: in.Agent}, a); err != nil {
+				AddLabels: in.AddLabels, RemoveLabels: in.RemoveLabels, Parent: in.Parent, Agent: in.Agent}, a); err != nil {
 				return toolErr(err)
 			}
 			for _, b := range in.BlockedBy {
@@ -652,7 +656,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "sync_backlog", Annotations: rw,
-		Description: "Push your own backlog (BACKLOG.md, TODO list, notes file) into a project. Matches items on ref, so repeating it updates instead of duplicating. New items are added in the order given; on existing issues your title, description, labels and estimate win, while priority and order stay as people set them in Issuer (unless take_priority). Work in progress is never pulled back except to close it. Returns what was created, updated, closed, and which synced issues are missing from your list. Items whose issue a person deleted in Issuer are not created again: they come back under 'Deleted in Issuer', and you should remove them from your own list."},
+		Description: "Push your own backlog (BACKLOG.md, TODO list, notes file) into a project. Matches items on ref, so repeating it updates instead of duplicating. New items are added in the order given; on existing issues your title, description and estimate win, tags merge (yours added, ones you dropped removed, tags people added kept), while priority and order stay as people set them in Issuer (unless take_priority). Work in progress is never pulled back except to close it. Returns what was created, updated, closed, and which synced issues are missing from your list. Items whose issue a person deleted in Issuer are not created again: they come back under 'Deleted in Issuer', and you should remove them from your own list."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in syncIn) (*mcp.CallToolResult, any, error) {
 			a, err := writer(ctx)
 			if err != nil {
@@ -698,6 +702,53 @@ func (s *Server) addTools(srv *mcp.Server) {
 			}
 			fmt.Fprintf(&b, "%s/p/%s/backlog", s.cfg.BaseURL, strings.ToUpper(in.Project))
 			return text(b.String()), nil, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_labels", Annotations: ro,
+		Description: "Tags (labels) in use in a project with open and total issue counts, colours, and old names that now map to each (renames and merges)."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+			Project string `json:"project,omitempty" jsonschema:"project key; empty: every project"`
+		}) (*mcp.CallToolResult, any, error) {
+			ls, err := s.st.ListLabels(ctx, in.Project)
+			if err != nil {
+				return toolErr(err)
+			}
+			if len(ls) == 0 {
+				return text("No tags yet."), nil, nil
+			}
+			var b strings.Builder
+			for _, l := range ls {
+				fmt.Fprintf(&b, "%s  %d open, %d total", l.Name, l.Open, l.Total)
+				if l.Color != "" {
+					b.WriteString("  " + l.Color)
+				}
+				if len(l.Aliases) > 0 {
+					b.WriteString("  (was " + strings.Join(l.Aliases, ", ") + ")")
+				}
+				b.WriteString("\n")
+			}
+			return text(b.String()), nil, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "rename_label", Annotations: rw,
+		Description: "Rename a tag across a project's issues; when the new name is already used the two merge (severity:low into low). The old name keeps mapping to the new one, so syncs still sending it land on the new name. Only when the user asked; tag names are theirs."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+			Project string `json:"project" jsonschema:"project key"`
+			From    string `json:"from" jsonschema:"current tag"`
+			To      string `json:"to" jsonschema:"new name, or an existing tag to merge into"`
+		}) (*mcp.CallToolResult, any, error) {
+			a, err := writer(ctx)
+			if err != nil {
+				return toolErr(err)
+			}
+			if strings.TrimSpace(in.To) == "" {
+				return toolErr(errors.New("to is required"))
+			}
+			n, err := s.st.RenameLabel(ctx, in.Project, in.From, in.To, a)
+			if err != nil {
+				return toolErr(err)
+			}
+			return text(fmt.Sprintf("Renamed %s to %s on %d issues.", in.From, in.To, n)), nil, nil
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "delete_issue", Annotations: &mcp.ToolAnnotations{OpenWorldHint: boolp(false), DestructiveHint: boolp(true)},
