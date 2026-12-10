@@ -43,7 +43,11 @@ reuse them instead of registering under a new name.
 "Sync / send your backlog to issuer": your own list of pending work (BACKLOG.md, TODO.md, an
 AGENT-COLLAB file, a notes section, open items in memory) goes into the project as issues.
 
-1. **Collect** every open item, highest priority first, and closed ones you still list as done.
+1. **Collect** every open backlog item, highest priority first, and closed ones you still list as done.
+   Backlog items only: work to be done in the code or the systems the repository looks after. Not
+   tasks for a person: hand-backs and to-dos for the user (deploy this, merge that PR, decide X, sign
+   in, approve, review) stay in your conversation with them and out of issuer. A decision that blocks
+   a backlog item goes in that item's description, not in an item of its own.
 2. **Give each a stable `ref`**: an id that will not change when the wording does (an existing id
    like `B-12`, a heading slug, `file#anchor`). Never the title if the title may be edited. If the
    source has no ids, add them to the source first so the next sync matches.
