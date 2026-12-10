@@ -108,7 +108,7 @@ manage names and colours on the project's Tags page.
 People drag issues on the project's Backlog view and set priority with the `P` key. Agents:
 
 - "Prioritise the backlog": read it (`list_issues` with `status: backlog,todo`, CLI
-  `issuer --backlog`), propose an order with a one-line reason per move, and apply it only once the
+  `issuer -s todo,backlog`), propose an order with a one-line reason per move, and apply it only once the
   user agrees, unless they asked you to just do it.
 - Apply with `prioritize_backlog`: `order` lists issue ids highest first (they end up together in
   that order where the highest of them was; issues you do not name keep their relative order) and `priorities` optionally sets
