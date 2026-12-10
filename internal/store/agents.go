@@ -161,7 +161,8 @@ type SyncItem struct {
 type SyncOptions struct {
 	Agent string `json:"agent,omitempty"`
 	// Missing: what happens to synced open issues whose ref is no longer in
-	// the source: "keep" (default; listed in the result), "done" or "canceled".
+	// the source: "keep" (default; listed in the result), "done", "canceled"
+	// or "delete".
 	Missing string `json:"missing,omitempty"`
 	// TakePriority: let the source overwrite priority on existing issues.
 	// Off by default: after the first sync, Issuer owns priority and order.
@@ -175,12 +176,16 @@ type SyncMiss struct {
 }
 
 type SyncResult struct {
-	Created   []string          `json:"created"`
-	Updated   []string          `json:"updated"`
-	Unchanged int               `json:"unchanged"`
-	Closed    []string          `json:"closed"`
-	Missing   []SyncMiss        `json:"missing"`
-	Refs      map[string]string `json:"refs"` // ref -> issue key
+	Created   []string   `json:"created"`
+	Updated   []string   `json:"updated"`
+	Unchanged int        `json:"unchanged"`
+	Closed    []string   `json:"closed"`
+	Missing   []SyncMiss `json:"missing"`
+	// Deleted: items whose issue was deleted in Issuer. They are not created
+	// again; the agent should drop them from its own list.
+	Deleted []Deleted         `json:"deleted"`
+	Removed []string          `json:"removed"` // deleted because missing: "delete"
+	Refs    map[string]string `json:"refs"`    // ref -> issue key
 }
 
 // Sync upserts an agent's backlog into a project, matching on ref. New items
@@ -189,7 +194,7 @@ type SyncResult struct {
 // done/canceled or when the issue is not being worked on; priority and order
 // stay as Issuer has them unless TakePriority.
 func (s *Store) Sync(ctx context.Context, project string, items []SyncItem, o SyncOptions, a Actor) (SyncResult, error) {
-	res := SyncResult{Created: []string{}, Updated: []string{}, Closed: []string{}, Missing: []SyncMiss{}, Refs: map[string]string{}}
+	res := SyncResult{Created: []string{}, Updated: []string{}, Closed: []string{}, Missing: []SyncMiss{}, Deleted: []Deleted{}, Removed: []string{}, Refs: map[string]string{}}
 	p, err := s.GetProject(ctx, project)
 	if err != nil {
 		return res, err
@@ -201,9 +206,9 @@ func (s *Store) Sync(ctx context.Context, project string, items []SyncItem, o Sy
 		}
 	}
 	switch o.Missing {
-	case "", "keep", "done", "canceled":
+	case "", "keep", "done", "canceled", "delete":
 	default:
-		return res, errors.New(`missing is "keep", "done" or "canceled"`)
+		return res, errors.New(`missing is "keep", "done", "canceled" or "delete"`)
 	}
 	if len(items) > 500 {
 		return res, errors.New("at most 500 items per sync")
@@ -231,6 +236,16 @@ func (s *Store) Sync(ctx context.Context, project string, items []SyncItem, o Sy
 		err := s.DB.QueryRow(ctx, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id
 			WHERE i.project_id = $1 AND i.external_ref = $2`, p.ID, strings.TrimSpace(it.Ref)).Scan(&key)
 		if errors.Is(err, pgx.ErrNoRows) {
+			// Deleted in Issuer: do not bring it back.
+			d, derr := scanDeleted(s.DB.QueryRow(ctx, `SELECT `+deletedCols+` FROM deleted_issues d JOIN projects p ON p.id = d.project_id
+				WHERE d.project_id = $1 AND d.external_ref = $2 ORDER BY d.deleted_at DESC LIMIT 1`, p.ID, strings.TrimSpace(it.Ref)))
+			if derr == nil {
+				res.Deleted = append(res.Deleted, d)
+				continue
+			}
+			if !errors.Is(derr, ErrNotFound) {
+				return res, derr
+			}
 			ni := NewIssue{Project: p.Key, Title: it.Title, Status: it.Status, Labels: it.Labels, Estimate: it.Estimate,
 				Agent: o.Agent, ExternalRef: it.Ref}
 			if it.Description != nil {
@@ -320,6 +335,13 @@ func (s *Store) Sync(ctx context.Context, project string, items []SyncItem, o Sy
 		if seen[m.Ref] {
 			continue
 		}
+		if o.Missing == "delete" {
+			if _, err := s.DeleteIssue(ctx, m.Key, "no longer in the agent's backlog", a); err != nil {
+				return res, err
+			}
+			res.Removed = append(res.Removed, m.Key)
+			continue
+		}
 		if o.Missing == "done" || o.Missing == "canceled" {
 			st := o.Missing
 			if _, err := s.UpdateIssue(ctx, m.Key, Patch{Status: &st}, a); err != nil {
@@ -336,6 +358,87 @@ func (s *Store) Sync(ctx context.Context, project string, items []SyncItem, o Sy
 		}
 	}
 	return res, nil
+}
+
+// ---- deleting ----
+
+// Deleted is the tombstone of a deleted issue.
+type Deleted struct {
+	Key       string    `json:"key"`
+	Ref       string    `json:"ref,omitempty"`
+	Title     string    `json:"title"`
+	Status    string    `json:"status"`
+	Agent     string    `json:"agent,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	DeletedBy string    `json:"deleted_by"`
+	DeletedAt time.Time `json:"deleted_at"`
+}
+
+const deletedCols = `p.key || '-' || d.number, d.external_ref, d.title, d.status, d.agent, d.reason, d.deleted_by, d.deleted_at`
+
+func scanDeleted(r pgx.Row) (Deleted, error) {
+	var d Deleted
+	err := r.Scan(&d.Key, &d.Ref, &d.Title, &d.Status, &d.Agent, &d.Reason, &d.DeletedBy, &d.DeletedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return d, ErrNotFound
+	}
+	return d, err
+}
+
+// DeleteIssue removes an issue with its comments, links and activity, and
+// leaves a tombstone. Sub-issues lose their parent; blocks on it go.
+func (s *Store) DeleteIssue(ctx context.Context, key, reason string, a Actor) (Deleted, error) {
+	reason = strings.TrimSpace(reason)
+	if len(reason) > 500 {
+		return Deleted{}, errors.New("reason: at most 500 characters")
+	}
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return Deleted{}, err
+	}
+	defer tx.Rollback(ctx)
+	id, err := s.issueID(ctx, tx, key)
+	if err != nil {
+		return Deleted{}, err
+	}
+	by := a.Email
+	if a.Client != "" {
+		by += " (" + a.Client + ")"
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO deleted_issues (project_id, number, title, description, status, external_ref, agent, reason, deleted_by)
+		SELECT project_id, number, title, description, status, external_ref, agent, $2, $3 FROM issues WHERE id = $1 FOR UPDATE`,
+		id, reason, by); err != nil {
+		return Deleted{}, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM issues WHERE id = $1`, id); err != nil {
+		return Deleted{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Deleted{}, err
+	}
+	return s.GetDeleted(ctx, key)
+}
+
+// GetDeleted returns the tombstone of a deleted issue.
+func (s *Store) GetDeleted(ctx context.Context, key string) (Deleted, error) {
+	pk, n, ok := ParseKey(key)
+	if !ok {
+		return Deleted{}, ErrNotFound
+	}
+	return scanDeleted(s.DB.QueryRow(ctx, `SELECT `+deletedCols+` FROM deleted_issues d JOIN projects p ON p.id = d.project_id
+		WHERE p.key = $1 AND d.number = $2`, pk, n))
+}
+
+// ListDeleted returns a project's tombstones, newest first; agent and since
+// narrow it down.
+func (s *Store) ListDeleted(ctx context.Context, project, agent string, since time.Time) ([]Deleted, error) {
+	rows, err := s.DB.Query(ctx, `SELECT `+deletedCols+` FROM deleted_issues d JOIN projects p ON p.id = d.project_id
+		WHERE p.key = $1 AND ($2 = '' OR d.agent = $2) AND d.deleted_at >= $3 ORDER BY d.deleted_at DESC LIMIT 500`,
+		strings.ToUpper(strings.TrimSpace(project)), strings.ToLower(strings.TrimSpace(agent)), since)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Deleted, error) { return scanDeleted(r) })
 }
 
 // ---- prioritising ----

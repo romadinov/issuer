@@ -383,6 +383,14 @@ func (s *Server) uiList(fixed string) http.HandlerFunc {
 func (s *Server) uiIssue(w http.ResponseWriter, r *http.Request) {
 	d, err := s.detail(r, chi.URLParam(r, "key"), true)
 	if errors.Is(err, store.ErrNotFound) {
+		if t, derr := s.st.GetDeleted(r.Context(), chi.URLParam(r, "key")); derr == nil {
+			msg := strings.TrimSuffix(deletedErr(t).Error(), ": "+store.ErrNotFound.Error()) + "."
+			if t.Ref != "" {
+				msg += " It was synced by " + orDash(t.Agent) + " under ref " + t.Ref + "; a sync will not create it again."
+			}
+			s.renderError(w, r, 410, t.Key+" was deleted", msg+" It said: "+t.Title)
+			return
+		}
 		s.renderError(w, r, 404, "No such issue", "There is no issue "+strings.ToUpper(chi.URLParam(r, "key"))+".")
 		return
 	}
@@ -514,4 +522,11 @@ func (s *Server) uiCreateToken(w http.ResponseWriter, r *http.Request) {
 func (s *Server) uiRevokeToken(w http.ResponseWriter, r *http.Request) {
 	_ = s.st.RevokeToken(r.Context(), me(r).Email, r.FormValue("id"))
 	http.Redirect(w, r, "/access", http.StatusSeeOther)
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "an agent"
+	}
+	return s
 }

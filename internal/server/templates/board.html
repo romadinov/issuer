@@ -16,7 +16,7 @@
     <h2><span class="st st-{{.Status}}"></span>{{.Name}} <span class="n">{{len .Issues}}</span></h2>
     <ul class="cards">
     {{range .Issues}}
-      <li class="issue card" data-key="{{.Key}}" data-status="{{.Status}}" data-project="{{.Project}}" data-delegate="{{.Delegate}}" draggable="true" tabindex="-1">
+      <li class="issue card" data-key="{{.Key}}" data-status="{{.Status}}" data-project="{{.Project}}" data-delegate="{{.Delegate}}" data-ref="{{.ExternalRef}}" draggable="true" tabindex="-1">
         <div class="cardtop"><span class="key">{{.Key}}</span><span class="grow"></span>{{if .Assignee}}<span class="avatar" title="{{.Assignee}}">{{initials .Assignee}}</span>{{end}}</div>
         <a class="title" href="/issue/{{.Key}}">{{.Title}}</a>
         <div class="cardmeta">

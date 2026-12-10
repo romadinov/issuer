@@ -11,7 +11,7 @@ after a repository (for example `mesangebleue` for the platform repository). Two
 same sign-in:
 
 - **MCP tools** (server `issuer`): `register_agent`, `list_agents`, `sync_backlog`,
-  `prioritize_backlog`, `find_project`, `list_issues`, `get_issue`, `create_issue`, `update_issue`,
+  `prioritize_backlog`, `delete_issue`, `list_deleted`, `find_project`, `list_issues`, `get_issue`, `create_issue`, `update_issue`,
   `next_issue`, `claim_issue`, `add_comment`, `add_link`, `finish_issue`, `release_issue`. Prefer these
   when they are connected.
 - **CLI** `issuer`, when the MCP server is not connected. It finds the project from the git remote of
@@ -60,6 +60,10 @@ AGENT-COLLAB file, a notes section, open items in memory) goes into the project 
    `issuer sync items.json --agent NAME` (a JSON array of the same objects, `-` reads stdin).
 5. **Report** to the user: created, updated, and the issues listed as missing (in issuer but no longer
    in your list). Ask before closing those; then sync again with `missing: done` (or `canceled`).
+6. **Drop what was deleted.** Items whose issue someone deleted in issuer come back under "Deleted in
+   issuer" (`deleted` in the JSON) and are not created again. Remove them from your own list (or mark
+   them dropped there) and tell the user which ones. `list_deleted` (CLI `issuer deleted --agent NAME`)
+   shows every deletion, with the ref and the reason.
 
 **Other issue trackers stay where they are.** Issues that live in GitHub Issues, Jira, Linear, Azure
 Boards or any other tracker the team uses are not copied into issuer and are not closed, moved or
@@ -76,6 +80,15 @@ reprioritise there); overwrite them only when the user says so (`take_priority`,
 `--take-priority`). Work in progress is never pulled back, only closed. After the first sync, prefer
 issuer as the backlog: file new items there instead of in the local list, or keep both and re-sync.
 Never put secrets in an item.
+
+## Deleting
+
+People delete issues on the issue page (Delete) or with ⌫ on a selected row. Agents delete only when the
+user asks: `delete_issue` with the id and a reason (CLI `issuer delete ID "reason" -y`). Finished or
+abandoned work is closed with `done` or `canceled`, which keeps the record; deletion is for items that
+should never have been there (duplicates, tasks for a person, noise). To remove your own items in bulk,
+drop them from your list and sync with `missing: delete` (CLI `--missing delete`), again only when the
+user asked. A deleted id is not reused and its ref is not created again by a sync.
 
 ## Prioritise
 

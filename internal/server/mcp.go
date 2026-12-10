@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -24,7 +25,7 @@ Working an issue:
 4. finish_issue when the work is done and verified: give a summary of what changed and how it was checked. Use status in_review when a person still has to review or merge, done when nothing is left. If you stop without finishing, release_issue with a comment saying where you got to.
 
 Agents and backlog sync:
-- An agent is the standing identity of the session that looks after a repository. The first time you work in a repository, check list_agents: reuse the agent that covers it, or register_agent yourself without waiting to be asked and tell the user the name and project (it is idempotent), then sync_backlog to push your own backlog (BACKLOG.md, TODO lists, notes) with a stable ref per item (backlog items only: work on the code or systems; never tasks for a person such as hand-backs, deploy/merge/approve/decide requests); repeating the sync updates instead of duplicating. Report missing items to the user before closing them.
+- An agent is the standing identity of the session that looks after a repository. The first time you work in a repository, check list_agents: reuse the agent that covers it, or register_agent yourself without waiting to be asked and tell the user the name and project (it is idempotent), then sync_backlog to push your own backlog (BACKLOG.md, TODO lists, notes) with a stable ref per item (backlog items only: work on the code or systems; never tasks for a person such as hand-backs, deploy/merge/approve/decide requests); repeating the sync updates instead of duplicating. Report missing items to the user before closing them. Items a person deleted in Issuer come back under "Deleted in Issuer": remove them from your own list (list_deleted shows them too). delete_issue only when the user asks; otherwise close with done or canceled.
 - Other issue trackers (GitHub Issues, Jira, Linear, ...) stay where they are: do not copy, close or move their issues into Issuer; keep working them there. Sync only your own pending work; when an item is the work on such an issue, use a ref like gh-304, put its URL in the description and add_link it. Mirror a tracker only when the user explicitly asks.
 - Priority and order belong to Issuer after the first sync: people drag issues in the Backlog view; prioritize_backlog reorders (propose the order with reasons first unless the user asked you to just do it).
 
@@ -156,7 +157,7 @@ type syncIn struct {
 	Project      string           `json:"project" jsonschema:"project key"`
 	Agent        string           `json:"agent,omitempty" jsonschema:"your registered agent name; issues are addressed to it"`
 	Items        []store.SyncItem `json:"items" jsonschema:"your whole backlog, highest priority first. ref: a stable id from your source (never the title if it can change); status: triage, backlog, todo, done, canceled...; priority 1 urgent .. 4 low"`
-	Missing      string           `json:"missing,omitempty" jsonschema:"synced open issues whose ref is gone from items: keep (default, listed back to you), done, or canceled"`
+	Missing      string           `json:"missing,omitempty" jsonschema:"synced open issues whose ref is gone from items: keep (default, listed back to you), done, canceled, or delete (only when the user asked for it)"`
 	TakePriority bool             `json:"take_priority,omitempty" jsonschema:"overwrite priority on existing issues from items; default false because people reprioritise in Issuer"`
 }
 
@@ -651,7 +652,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "sync_backlog", Annotations: rw,
-		Description: "Push your own backlog (BACKLOG.md, TODO list, notes file) into a project. Matches items on ref, so repeating it updates instead of duplicating. New items are added in the order given; on existing issues your title, description, labels and estimate win, while priority and order stay as people set them in Issuer (unless take_priority). Work in progress is never pulled back except to close it. Returns what was created, updated, closed, and which synced issues are missing from your list."},
+		Description: "Push your own backlog (BACKLOG.md, TODO list, notes file) into a project. Matches items on ref, so repeating it updates instead of duplicating. New items are added in the order given; on existing issues your title, description, labels and estimate win, while priority and order stay as people set them in Issuer (unless take_priority). Work in progress is never pulled back except to close it. Returns what was created, updated, closed, and which synced issues are missing from your list. Items whose issue a person deleted in Issuer are not created again: they come back under 'Deleted in Issuer', and you should remove them from your own list."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in syncIn) (*mcp.CallToolResult, any, error) {
 			a, err := writer(ctx)
 			if err != nil {
@@ -673,6 +674,16 @@ func (s *Server) addTools(srv *mcp.Server) {
 			if len(res.Closed) > 0 {
 				b.WriteString("Closed: " + strings.Join(res.Closed, ", ") + "\n")
 			}
+			if len(res.Removed) > 0 {
+				b.WriteString("Deleted (missing from your list): " + strings.Join(res.Removed, ", ") + "\n")
+			}
+			if len(res.Deleted) > 0 {
+				b.WriteString("Deleted in Issuer, so not created again. Remove these from your own list:\n")
+				for _, d := range res.Deleted {
+					fmt.Fprintf(&b, "  ref %s  was %s  %s  (deleted by %s %s%s)\n", d.Ref, d.Key, d.Title, d.DeletedBy,
+						d.DeletedAt.UTC().Format("2006-01-02"), reasonSuffix(d.Reason))
+				}
+			}
 			if len(res.Missing) > 0 {
 				b.WriteString("Open in Issuer but not in your list (left as they are):\n")
 				for _, m := range res.Missing {
@@ -686,6 +697,51 @@ func (s *Server) addTools(srv *mcp.Server) {
 				}
 			}
 			fmt.Fprintf(&b, "%s/p/%s/backlog", s.cfg.BaseURL, strings.ToUpper(in.Project))
+			return text(b.String()), nil, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "delete_issue", Annotations: &mcp.ToolAnnotations{OpenWorldHint: boolp(false), DestructiveHint: boolp(true)},
+		Description: "Delete an issue for good: comments, links and history go with it, and the id is not reused. Only when the user asked for it; to close finished or abandoned work use update_issue with status done or canceled instead. If the issue came from an agent's sync, that agent is told on its next sync and the item is not created again."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+			ID     string `json:"id" jsonschema:"issue id, like ISS-12"`
+			Reason string `json:"reason,omitempty" jsonschema:"why, shown to the agent that synced it"`
+		}) (*mcp.CallToolResult, any, error) {
+			a, err := writer(ctx)
+			if err != nil {
+				return toolErr(err)
+			}
+			d, err := s.st.DeleteIssue(ctx, in.ID, in.Reason, a)
+			if err != nil {
+				return toolErr(err)
+			}
+			msg := "Deleted " + d.Key + " " + d.Title + "."
+			if d.Ref != "" {
+				msg += " Its ref " + d.Ref + " will not be created again by a sync; remove it from your own list if it is yours."
+			}
+			return text(msg), nil, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "list_deleted", Annotations: ro,
+		Description: "Issues deleted from a project, newest first, with the ref they were synced under, who deleted them and why. Use it to drop deleted items from your own backlog."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+			Project string `json:"project" jsonschema:"project key"`
+			Agent   string `json:"agent,omitempty" jsonschema:"only issues synced by or addressed to this agent"`
+		}) (*mcp.CallToolResult, any, error) {
+			ds, err := s.st.ListDeleted(ctx, in.Project, in.Agent, time.Time{})
+			if err != nil {
+				return toolErr(err)
+			}
+			if len(ds) == 0 {
+				return text("No deleted issues."), nil, nil
+			}
+			var b strings.Builder
+			for _, d := range ds {
+				ref := ""
+				if d.Ref != "" {
+					ref = "  ref " + d.Ref
+				}
+				fmt.Fprintf(&b, "%s%s  %s  (deleted by %s %s%s)\n", d.Key, ref, d.Title, d.DeletedBy, d.DeletedAt.UTC().Format("2006-01-02"), reasonSuffix(d.Reason))
+			}
 			return text(b.String()), nil, nil
 		})
 
@@ -713,4 +769,11 @@ func (s *Server) addTools(srv *mcp.Server) {
 			}
 			return text(msg), nil, nil
 		})
+}
+
+func reasonSuffix(r string) string {
+	if r == "" {
+		return ""
+	}
+	return ": " + r
 }

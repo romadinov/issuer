@@ -54,6 +54,15 @@
     <div class="actions"><span class="muted small">⌘↵ to create</span><button type="button" class="btn ghost" data-action="close">Cancel</button><button class="btn">Create issue</button></div>
   </form>
 </dialog>
+<dialog id="del" class="modal">
+  <form id="del-form">
+    <h2>Delete <span id="del-key"></span>?</h2>
+    <p id="del-title" class="deltitle"></p>
+    <p class="muted small">Comments, links and history go with it and the id is not reused. To keep a record, set the status to Canceled instead.<span id="del-agent"></span></p>
+    <input name="reason" placeholder="Reason (optional; shown to the agent)" maxlength="500" autocomplete="off">
+    <div class="actions"><button type="button" class="btn ghost" data-action="close">Cancel</button><button class="btn danger">Delete</button></div>
+  </form>
+</dialog>
 <dialog id="help" class="modal">
   <h2>Keyboard shortcuts</h2>
   <table class="keys">
@@ -65,6 +74,7 @@
     <tr><td><kbd>G</kbd> <kbd>M</kbd></td><td>My issues</td><td><kbd>G</kbd> <kbd>T</kbd></td><td>Triage</td></tr>
     <tr><td><kbd>G</kbd> <kbd>B</kbd></td><td>Project backlog</td><td><kbd>G</kbd> <kbd>O</kbd></td><td>Project board</td></tr>
     <tr><td><kbd>E</kbd></td><td>Edit the open issue</td><td><kbd>Esc</kbd></td><td>Close, or go back to the list</td></tr>
+    <tr><td><kbd>⌫</kbd></td><td>Delete the issue (asks first)</td><td></td><td></td></tr>
     <tr><td><kbd>⌥</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td><td>Move the issue up or down the backlog</td><td>Drag</td><td>Reorder; drop on the lower half of a row to go after it</td></tr>
   </table>
   <p class="muted small">Drag a row onto another to reorder the backlog; drag a card between board columns to change its status.</p>

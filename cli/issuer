@@ -36,9 +36,11 @@ the directory you are in (see: issuer link).
   issuer register NAME [-P KEY [--create "Project name"]] [-d "what this agent looks after"]
                                   # register this repository's agent (idempotent)
   issuer agents                   # registered agents
-  issuer sync FILE|- [--agent NAME] [--missing keep|done|canceled] [--take-priority]
+  issuer sync FILE|- [--agent NAME] [--missing keep|done|canceled|delete] [--take-priority]
                                   # upsert your own backlog; FILE is JSON: [{"ref","title",...}]
   issuer order ID ID [ID...]      # put these together in this order, highest first
+  issuer delete ID ["reason"]     # delete for good (asks first; -y skips); prefer -s canceled
+  issuer deleted [--agent NAME]   # deleted issues of the project, with their refs
 
   issuer skill-install            # ~/.claude/skills/issuer/SKILL.md
   issuer --json ...               # raw JSON instead of text, for scripts
@@ -48,7 +50,7 @@ import base64, fcntl, hashlib, http.server, json, os, re, secrets, socket, subpr
 import urllib.error, urllib.parse, urllib.request, webbrowser
 from pathlib import Path
 
-VERSION = "1.1"
+VERSION = "1.2"
 URL = os.environ.get("ISSUER_URL", "https://issuer.mb.mesangebleue.io").rstrip("/")
 AUTH = Path.home() / ".claude" / "issuer" / "auth.json"   # client id and expiry only; tokens live in the keychain
 JSON = False
@@ -465,7 +467,7 @@ def main(argv):
         pos, opt = parse(rest, {"--take-priority": "take"}, {"--agent": "agent", "--missing": "missing",
                                                               "-P": "project", "--project": "project"})
         if len(pos) != 1:
-            sys.exit("usage: issuer sync FILE|- [--agent NAME] [--missing keep|done|canceled] [--take-priority]")
+            sys.exit("usage: issuer sync FILE|- [--agent NAME] [--missing keep|done|canceled|delete] [--take-priority]")
         raw = sys.stdin.read() if pos[0] == "-" else Path(pos[0]).read_text()
         items = json.loads(raw)
         if isinstance(items, dict):
@@ -488,6 +490,13 @@ def main(argv):
         for k in ("created", "updated", "closed"):
             if res[k]:
                 print(f"{k}: {', '.join(res[k])}")
+        if res.get("removed"):
+            print(f"deleted (missing from your list): {', '.join(res['removed'])}")
+        if res.get("deleted"):
+            print("Deleted in issuer, so not created again. Remove these from your own list:")
+            for d in res["deleted"]:
+                why = f": {d['reason']}" if d.get("reason") else ""
+                print(f"  ref {d['ref']}  was {d['key']}  {d['title']}  (deleted by {d['deleted_by']} {d['deleted_at'][:10]}{why})")
         if res["missing"]:
             print("Open in issuer but not in your list (left as they are):")
             for m in res["missing"]:
@@ -633,6 +642,33 @@ def main(argv):
         api("POST", f"/issues/{key}/comments", {"body": text_arg(pos[1])})
         i = api("PATCH", f"/issues/{key}/", {"status": "in_review" if opt.get("review") else "done"})
         print(f"{i['key']} is now {i['status']}." + (f" Linked commit {sha[:10]}." if sha else ""))
+    elif cmd == "delete":
+        pos, opt = parse(rest, {"-y": "yes", "--yes": "yes"}, {})
+        if not 1 <= len(pos) <= 2:
+            sys.exit('usage: issuer delete ID ["reason"] [-y]')
+        if not opt.get("yes"):
+            i = api("GET", f"/issues/{pos[0]}")
+            if not sys.stdin.isatty():
+                sys.exit(f"issuer: would delete {i['key']} {i['title']}; add -y to confirm")
+            if input(f"Delete {i['key']} {i['title']} for good? [y/N] ").strip().lower() not in ("y", "yes"):
+                sys.exit("Not deleted.")
+        d = api("DELETE", f"/issues/{pos[0]}/", {"reason": text_arg(pos[1]) if len(pos) == 2 else ""})
+        if JSON:
+            return out(d)
+        print(f"Deleted {d['key']} {d['title']}." + (f" A sync will not create ref {d['ref']} again." if d.get("ref") else ""))
+    elif cmd == "deleted":
+        pos, opt = parse(rest, {}, {"--agent": "agent", "-P": "project", "--project": "project"})
+        key = project(opt)
+        q = "?agent=" + urllib.parse.quote(opt["agent"]) if opt.get("agent") else ""
+        ds = api("GET", f"/projects/{key}/deleted{q}")
+        if JSON:
+            return out(ds)
+        for d in ds:
+            ref = f"  ref {d['ref']}" if d.get("ref") else ""
+            why = f": {d['reason']}" if d.get("reason") else ""
+            print(f"{d['key']:<9}{ref}  {d['title']}  (deleted by {d['deleted_by']} {d['deleted_at'][:10]}{why})")
+        if not ds:
+            print("No deleted issues.")
     elif cmd == "release":
         pos, opt = parse(rest, {}, {"-s": "status", "--status": "status"})
         if not 1 <= len(pos) <= 2:

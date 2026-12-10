@@ -7,9 +7,10 @@
   <span class="key">{{$i.Key}}</span>
   <span class="grow"></span>
   <button class="btn ghost" data-action="copy" data-copy="{{$i.Key}}" title="Copy the issue id">Copy id</button>
-  {{if not .Editing}}<a class="btn ghost" href="?edit=1" id="edit-link">Edit <kbd>E</kbd></a>{{end}}
+  {{if not .Editing}}<a class="btn ghost" href="?edit=1" id="edit-link">Edit <kbd>E</kbd></a>
+  <button class="btn ghost danger" data-action="delete" title="Delete this issue">Delete</button>{{end}}
 </header>
-<div class="issuepage issue" data-key="{{$i.Key}}" data-status="{{$i.Status}}" data-project="{{$i.Project}}" data-delegate="{{$i.Delegate}}" data-single="1">
+<div class="issuepage issue" data-key="{{$i.Key}}" data-status="{{$i.Status}}" data-project="{{$i.Project}}" data-delegate="{{$i.Delegate}}" data-ref="{{$i.ExternalRef}}" data-single="1">
 <article>
   {{if .Editing}}
   <form method="post" action="/issue/{{$i.Key}}/edit" class="editform">

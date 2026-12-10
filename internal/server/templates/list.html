@@ -20,7 +20,7 @@
   <h2><span class="st st-{{.Status}}"></span>{{.Name}} <span class="n">{{len .Issues}}</span></h2>
   <ul class="issues">
   {{range .Issues}}
-    <li class="issue" data-key="{{.Key}}" data-status="{{.Status}}" data-project="{{.Project}}" data-delegate="{{.Delegate}}" draggable="true" tabindex="-1">
+    <li class="issue" data-key="{{.Key}}" data-status="{{.Status}}" data-project="{{.Project}}" data-delegate="{{.Delegate}}" data-ref="{{.ExternalRef}}" draggable="true" tabindex="-1">
       <span class="prio p{{.Priority}}" title="{{.PriorityName}}"></span>
       <span class="key">{{.Key}}</span>
       <span class="st st-{{.Status}}" title="{{.StatusName}}"></span>

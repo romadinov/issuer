@@ -216,3 +216,9 @@ table.agents th { font-weight: 500; color: var(--muted); }
 .card.skill ul, .card.skill ol { padding-left: 20px; }
 .card.skill li { margin: 3px 0; }
 .card.skill pre { overflow-x: auto; }
+.btn.danger { background: #c4314b; color: #fff; }
+.btn.ghost.danger { background: transparent; color: #c4314b; border-color: var(--line); }
+.btn.ghost.danger:hover { border-color: #c4314b; }
+.deltitle { font-weight: 500; margin: 4px 0 8px; }
+#del { width: min(480px, 94vw); }
+#del h2 { margin: 0; font-size: 16px; }

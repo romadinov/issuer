@@ -3,10 +3,12 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -195,6 +197,24 @@ func (s *Server) apiRoutes(r chi.Router) {
 		}
 		writeJSON(w, 200, res)
 	})
+	// Deleted issues of a project: ?agent=NAME&since=RFC3339.
+	r.Get("/projects/{key}/deleted", func(w http.ResponseWriter, r *http.Request) {
+		var since time.Time
+		if v := r.URL.Query().Get("since"); v != "" {
+			t, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				apiErr(w, http.StatusBadRequest, "since: RFC 3339 time, like 2026-12-10T00:00:00Z")
+				return
+			}
+			since = t
+		}
+		ds, err := s.st.ListDeleted(r.Context(), chi.URLParam(r, "key"), r.URL.Query().Get("agent"), since)
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		writeJSON(w, 200, ds)
+	})
 	// {"order": ["ISS-4", "ISS-2", ...]} highest first.
 	r.Post("/order", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -253,6 +273,21 @@ func (s *Server) apiRoutes(r chi.Router) {
 				return
 			}
 			writeJSON(w, 200, i)
+		})
+		// Body optional: {"reason": "..."}.
+		r.Delete("/", func(w http.ResponseWriter, r *http.Request) {
+			var in struct {
+				Reason string `json:"reason"`
+			}
+			if !readJSON(w, r, &in) {
+				return
+			}
+			d, err := s.st.DeleteIssue(r.Context(), chi.URLParam(r, "key"), in.Reason, actor(me(r)))
+			if err != nil {
+				storeErr(w, err)
+				return
+			}
+			writeJSON(w, 200, d)
 		})
 		r.Post("/comments", func(w http.ResponseWriter, r *http.Request) {
 			var in struct {
@@ -414,6 +449,11 @@ type issueDetail struct {
 func (s *Server) detail(r *http.Request, key string, withActivity bool) (issueDetail, error) {
 	ctx := r.Context()
 	i, err := s.st.GetIssue(ctx, key)
+	if errors.Is(err, store.ErrNotFound) {
+		if t, derr := s.st.GetDeleted(ctx, key); derr == nil {
+			return issueDetail{}, deletedErr(t)
+		}
+	}
 	if err != nil {
 		return issueDetail{}, err
 	}
@@ -438,6 +478,15 @@ func (s *Server) detail(r *http.Request, key string, withActivity bool) (issueDe
 		}
 	}
 	return d, nil
+}
+
+// deletedErr says who deleted an issue; it matches store.ErrNotFound.
+func deletedErr(t store.Deleted) error {
+	msg := t.Key + " was deleted by " + t.DeletedBy + " on " + t.DeletedAt.UTC().Format("2006-01-02 15:04 UTC")
+	if t.Reason != "" {
+		msg += " (" + t.Reason + ")"
+	}
+	return fmt.Errorf("%s: %w", msg, store.ErrNotFound)
 }
 
 func (s *Server) apiGet(w http.ResponseWriter, r *http.Request) {

@@ -268,6 +268,32 @@
     });
   }
 
+  // ---- delete, after asking ----
+  const del = $('#del');
+  let delRow = null;
+  function askDelete(row) {
+    delRow = row;
+    $('#del-key').textContent = row.dataset.key;
+    const t = row.querySelector('.title, .issuetitle') || $('.issuetitle');
+    $('#del-title').textContent = t ? t.textContent.trim() : '';
+    $('#del-agent').textContent = row.dataset.ref ? ' It was synced by an agent (ref ' + row.dataset.ref + '); the agent is told on its next sync and will not create it again.' : '';
+    del.querySelector('[name=reason]').value = '';
+    del.showModal();
+    del.querySelector('button.danger').focus();
+  }
+  $('#del-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const row = delRow, key = row.dataset.key, project = row.dataset.project;
+    try {
+      await api('DELETE', '/issues/' + key + '/', { reason: del.querySelector('[name=reason]').value });
+      del.close();
+      if (single()) { location.href = '/p/' + project; return; }
+      const next = rows()[rows().indexOf(row) + 1] || rows()[rows().indexOf(row) - 1];
+      try { sessionStorage.setItem('issuer.restore', JSON.stringify({ path: location.pathname, y: scrollY, key: next && next.dataset.key })); } catch (err) { /* ignore */ }
+      location.reload();
+    } catch (err) { toast(err.message, true); }
+  });
+
   // ---- clicks on data-action ----
   document.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-action]');
@@ -279,6 +305,8 @@
     else if (a === 'close') b.closest('dialog').close();
     else if (a === 'copy') {
       try { await navigator.clipboard.writeText(b.dataset.copy || b.textContent.trim()); toast('Copied'); } catch (err) { toast('Could not copy', true); }
+    } else if (a === 'delete') {
+      if (single()) askDelete(single());
     } else if (a === 'release') {
       try { await api('POST', '/issues/' + single().dataset.key + '/release', {}); refresh(); } catch (err) { toast(err.message, true); }
     }
@@ -328,6 +356,7 @@
       case 'i': need(actions.me); break;
       case 'd': need(actions.delegate); break;
       case 'l': need(actions.label); break;
+      case 'Backspace': case 'Delete': need(askDelete); break;
       case 'e': { const l = $('#edit-link'); if (l) { e.preventDefault(); location.href = l.href; } break; }
       case 'Escape': { const b = $('#back'); if (b) location.href = b.href; break; }
     }
